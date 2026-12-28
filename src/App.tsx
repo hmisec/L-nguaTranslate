@@ -34,6 +34,7 @@ import { PdfTranslatorSection } from './components/PdfTranslatorSection';
 import { DictionarySection } from './components/DictionarySection';
 import { HistorySection } from './components/HistorySection';
 import { SettingsSection } from './components/SettingsSection';
+import { usePwaInstall } from './hooks/usePwaInstall';
 
 const HISTORY_STORAGE_KEY = 'lingua_ai_history_v1';
 const SETTINGS_STORAGE_KEY = 'lingua_ai_settings_v1';
@@ -52,17 +53,20 @@ const NAV_ITEMS: Array<{ id: SectionId; label: string; icon: typeof Home }> = [
   { id: 'ayarlar', label: 'Ayarlar', icon: Settings },
 ];
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
-
 export default function App() {
-  const [section, setSection] = useState<SectionId>('anasayfa');
+  const [section, setSection] = useState<SectionId>(() => {
+    try {
+      const requested = new URLSearchParams(window.location.search).get('section') as SectionId | null;
+      if (requested && NAV_ITEMS.some((n) => n.id === requested)) return requested;
+    } catch {
+      // ignore
+    }
+    return 'anasayfa';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingSampleSrc, setPendingSampleSrc] = useState<string | null>(null);
-  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isStandalone, setIsStandalone] = useState(false);
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
+  const { isInstalled, isOnline, install } = usePwaInstall();
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     try {
@@ -101,28 +105,15 @@ export default function App() {
     }
   }, [history]);
 
-  useEffect(() => {
-    const standalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsStandalone(standalone);
-
-    const onBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setInstallPrompt(e as BeforeInstallPromptEvent);
-    };
-    window.addEventListener('beforeinstallprompt', onBeforeInstall);
-    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
-  }, []);
-
   async function handleInstallApp() {
-    if (installPrompt) {
-      await installPrompt.prompt();
-      const choice = await installPrompt.userChoice;
-      if (choice.outcome === 'accepted') setInstallPrompt(null);
-      return;
+    const result = await install();
+    if (result === 'unavailable') {
+      setSection('ayarlar');
+      setInstallNotice(
+        'Edge veya Chrome adres çubuğundaki "Yükle" simgesine tıklayın ya da Ayarlar bölümünden Windows masaüstü paketini (.ZIP) indirin.'
+      );
+      setTimeout(() => setInstallNotice(null), 6500);
     }
-    alert('Tarayıcınızın adres çubuğundaki "Yükle" (veya Menü > Uygulamayı Yükle) simgesine tıklayarak LINGUA AI’yı masaüstü uygulaması olarak kurabilirsiniz.');
   }
 
   function updateSettings(patch: Partial<AppSettings>) {
@@ -203,14 +194,14 @@ export default function App() {
         </nav>
 
         <div className="border-t border-slate-200 dark:border-slate-800/80 p-3 space-y-2">
-          {!isStandalone && (
+          {!isInstalled && (
             <button
               type="button"
               onClick={handleInstallApp}
               className="flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap cursor-pointer"
             >
               <AppWindow className="h-3.5 w-3.5" />
-              Uygulamayı Yükle (PWA)
+              Windows'a Yükle
             </button>
           )}
           <a
@@ -384,6 +375,30 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {!isOnline && (
+        <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-white shadow-lg">
+          <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+          Çevrimdışı mod — önbellek kullanılıyor
+        </div>
+      )}
+
+      {installNotice && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-indigo-500/30 bg-slate-900 px-4 py-3 text-xs leading-relaxed text-slate-100 shadow-xl">
+          <div className="flex items-start gap-2.5">
+            <AppWindow className="h-4 w-4 text-cyan-400 shrink-0 mt-0.5" />
+            <span>{installNotice}</span>
+            <button
+              type="button"
+              onClick={() => setInstallNotice(null)}
+              aria-label="Kapat"
+              className="text-slate-400 hover:text-white shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

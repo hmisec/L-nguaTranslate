@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Cpu, Download, FileCode2, Save, ShieldCheck } from 'lucide-react';
+import { AppWindow, Check, Copy, Cpu, Download, FileCode2, Monitor, Save, ShieldCheck } from 'lucide-react';
 import {
   AppSettings,
   LANGUAGES,
@@ -9,6 +9,7 @@ import {
   loadApiConfig,
   saveApiConfig,
 } from '../lib/languages';
+import { usePwaInstall } from '../hooks/usePwaInstall';
 
 interface ExtFileMeta {
   name: string;
@@ -43,6 +44,8 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
   const [apiConfig, setApiConfig] = useState<RuntimeApiConfig>(() => loadApiConfig());
   const [apiSaved, setApiSaved] = useState(false);
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [pwaTip, setPwaTip] = useState(false);
+  const { isInstallable, isInstalled, isDesktopApp, install } = usePwaInstall();
 
   useEffect(() => {
     fetch('/api/extension/files')
@@ -515,6 +518,87 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
             <div className="flex justify-between">
               <span>Tüm Sayfayı Çevir / Geri Al</span>
               <code className="font-mono text-slate-500 dark:text-slate-400">Alt+P</code>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Windows Desktop App Card */}
+      <div className="rounded-xl border border-indigo-500/30 bg-white dark:bg-[#111522] p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-600 to-cyan-500 text-white shrink-0">
+              <Monitor className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Windows Masaüstü Uygulaması (Ekstra)
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Tarayıcı uzantısına ek olarak LINGUA AI’yı Windows 10/11’de bağımsız uygulama penceresi, Başlat Menüsü ve Görev Çubuğu simgesiyle kullanın.
+              </p>
+            </div>
+          </div>
+          {isInstalled && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              <Check className="h-3.5 w-3.5" />
+              {isDesktopApp ? 'Masaüstü Modunda Açık' : 'Uygulama Olarak Kurulu'}
+            </span>
+          )}
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                1. Hızlı Kurulum (Edge / Chrome)
+              </div>
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Ekstra dosya veya Node.js gerekmeden saniyeler içinde Windows Başlat Menüsü ve Görev Çubuğuna ekler.
+              </p>
+            </div>
+            <div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await install();
+                  if (res === 'unavailable') setPwaTip(true);
+                }}
+                disabled={isInstalled}
+                className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer disabled:cursor-default"
+              >
+                <AppWindow className="h-3.5 w-3.5" />
+                {isInstalled ? 'Zaten Kurulu' : isInstallable ? "Windows'a Şimdi Yükle" : 'Kurulum Adımlarını Göster'}
+              </button>
+              {pwaTip && !isInstalled && (
+                <p className="mt-2.5 text-[11px] leading-relaxed text-indigo-700 dark:text-indigo-300">
+                  Edge veya Chrome adres çubuğunun sağındaki <strong>“Yükle”</strong> simgesine tıklayın (ya da <strong>Menü → Uygulamalar → Bu siteyi uygulama olarak yükle</strong>).
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                2. Bağımsız Windows Paketi (.BAT &amp; .EXE)
+              </div>
+              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Tek tıkla açılan <strong>LINGUA-AI-Baslat.bat</strong>, gerçek kurulum/taşınabilir dosya üreten <strong>LINGUA-AI-EXE-Olustur.bat</strong> ve sistem tepsili Electron yapısını içerir.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/api/desktop/download"
+                download="lingua-ai-windows-desktop.zip"
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Windows Paketini İndir (.ZIP)
+              </a>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Çıktılar: Belgeler\LINGUA-AI-Ciktilar
+              </span>
             </div>
           </div>
         </div>

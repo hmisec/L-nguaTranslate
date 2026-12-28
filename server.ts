@@ -31,9 +31,11 @@ import {
 } from './server-providers.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const ROOT_DIR = process.cwd();
+const ROOT_DIR = process.env.LINGUA_ROOT_DIR ? path.resolve(process.env.LINGUA_ROOT_DIR) : process.cwd();
 const EXT_DIR = path.resolve(ROOT_DIR, 'extension');
-const EXPORTS_DIR = path.resolve(ROOT_DIR, 'exports');
+const EXPORTS_DIR = process.env.LINGUA_EXPORTS_DIR
+  ? path.resolve(process.env.LINGUA_EXPORTS_DIR)
+  : path.resolve(ROOT_DIR, 'exports');
 const GEMINI_FALLBACK_MODEL = 'gemini-helium';
 const DEFAULT_LIBRE_URL = 'https://libretranslate.com';
 const LIBRE_TIMEOUT_MS = 20000;
@@ -1376,6 +1378,75 @@ app.get('/api/extension/download', (req, res) => {
     const full = path.resolve(EXT_DIR, relName);
     if (full.startsWith(EXT_DIR + path.sep) && fs.existsSync(full)) {
       archive.file(full, { name: relName });
+    }
+  }
+
+  archive.finalize();
+});
+
+// 8b. İndirilebilir Windows Masaüstü Uygulama Paketi (.ZIP)
+app.get('/api/desktop/download', (_req, res) => {
+  const zipName = 'lingua-ai-windows-desktop.zip';
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${zipName}"`);
+
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  archive.on('error', (err: Error) => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Windows paketi oluşturulamadı: ' + err.message });
+    } else {
+      res.end();
+    }
+  });
+  archive.pipe(res);
+
+  const singleFiles = [
+    'package.json',
+    'package-lock.json',
+    'electron-builder.json',
+    'index.html',
+    'vite.config.ts',
+    'tsconfig.json',
+    'server.ts',
+    'server-providers.ts',
+    'metadata.json',
+    '.env.example',
+    '.gitignore',
+    '.github/workflows/build-windows.yml',
+  ];
+
+  for (const rel of singleFiles) {
+    const full = path.resolve(ROOT_DIR, rel);
+    if (full.startsWith(ROOT_DIR + path.sep) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+      archive.file(full, { name: rel });
+    }
+  }
+
+  const isSkippedEntry = (entry: { name?: string }) => {
+    if (!entry || !entry.name) return true;
+    const normalized = entry.name.replace(/\\/g, '/');
+    return (
+      normalized.includes('node_modules/') ||
+      normalized.includes('.git/') ||
+      normalized.includes('assets/aistudio/') ||
+      normalized.startsWith('.env') ||
+      normalized.endsWith('.env')
+    );
+  };
+
+  const dirs = ['electron', 'src', 'extension', 'public'];
+  for (const dirName of dirs) {
+    const fullDir = path.resolve(ROOT_DIR, dirName);
+    if (fullDir.startsWith(ROOT_DIR + path.sep) && fs.existsSync(fullDir)) {
+      archive.directory(fullDir, dirName, (entry) => (isSkippedEntry(entry) ? false : entry));
+    }
+  }
+
+  // Include pre-built frontend/server bundles if available for faster first launch
+  for (const builtDir of ['dist', 'dist-server']) {
+    const fullBuilt = path.resolve(ROOT_DIR, builtDir);
+    if (fullBuilt.startsWith(ROOT_DIR + path.sep) && fs.existsSync(fullBuilt)) {
+      archive.directory(fullBuilt, builtDir, (entry) => (isSkippedEntry(entry) ? false : entry));
     }
   }
 

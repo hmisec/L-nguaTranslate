@@ -1,0 +1,55 @@
+{
+  "appId": "com.linguaai.desktop",
+  "productName": "LINGUA AI",
+  "copyright": "Copyright © LINGUA AI",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "electron/**/*",
+    "dist/**/*",
+    "dist-server/**/*",
+    "extension/**/*",
+    "public/**/*",
+    "package.json",
+    "!electron/**/*.bat",
+    "!electron/**/*.md",
+    "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
+    "!**/node_modules/.bin"
+  ],
+  "asarUnpack": [
+    "dist-server/**/*",
+    "extension/**/*",
+    "public/**/*",
+    "node_modules/tesseract.js/**/*",
+    "node_modules/tesseract.js-core/**/*",
+    "node_modules/pdfjs-dist/**/*"
+  ],
+  "win": {
+    "icon": "electron/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "artifactName": "LINGUA-AI-${version}-${target}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "LINGUA AI",
+    "installerIcon": "electron/icon.ico",
+    "uninstallerIcon": "electron/icon.ico",
+    "language": "1055"
+  },
+  "portable": {
+    "artifactName": "LINGUA-AI-Portable-${version}.exe"
+  }
+}
