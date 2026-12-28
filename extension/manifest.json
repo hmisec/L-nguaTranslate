@@ -1,0 +1,99 @@
+{
+  "manifest_version": 3,
+  "name": "LINGUA AI — Yapay Zeka Çeviri Asistanı",
+  "short_name": "LINGUA AI",
+  "version": "1.0.0",
+  "description": "Metinleri, görsellerdeki yazıları (OCR), ekran görüntülerini, PDF belgelerini ve tüm web sayfalarını tek tıkla çeviren yapay zeka uzantısı.",
+  "default_locale": "tr",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "lingua-ai@extension.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "LINGUA AI Çeviri",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "scripts": [
+      "browser-polyfill.js",
+      "libre-service.js",
+      "deepl-service.js",
+      "mymemory-service.js",
+      "gemini-service.js",
+      "router-service.js",
+      "vendor/tesseract/tesseract.min.js",
+      "ocr-service.js",
+      "translation.js",
+      "image-translation.js",
+      "background.js"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["browser-polyfill.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "storage",
+    "scripting",
+    "clipboardWrite",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://api-free.deepl.com/*",
+    "https://api.deepl.com/*",
+    "https://api.mymemory.translated.net/*",
+    "https://generativelanguage.googleapis.com/*",
+    "<all_urls>"
+  ],
+  "commands": {
+    "quick-translate": {
+      "suggested_key": {
+        "default": "Alt+T"
+      },
+      "description": "LINGUA AI Hızlı Çeviri Penceresini Aç"
+    },
+    "capture-screenshot": {
+      "suggested_key": {
+        "default": "Alt+S"
+      },
+      "description": "Ekran Görüntüsü Bölgesi Seç ve Çevir"
+    },
+    "translate-page": {
+      "suggested_key": {
+        "default": "Alt+P"
+      },
+      "description": "Tüm Web Sayfasını Çevir / Orijinale Dön"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/*.png", "options.html"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

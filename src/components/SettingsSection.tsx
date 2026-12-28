@@ -1,0 +1,357 @@
+import { useEffect, useState } from 'react';
+import { Check, Copy, Download, FileCode2, ShieldCheck } from 'lucide-react';
+import {
+  AppSettings,
+  LANGUAGES,
+  STYLE_OPTIONS,
+  TranslationStyle,
+} from '../lib/languages';
+
+interface ExtFileMeta {
+  name: string;
+  size: number;
+  isBinary: boolean;
+}
+
+interface SettingsSectionProps {
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+}
+
+export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionProps) {
+  const [files, setFiles] = useState<ExtFileMeta[]>([]);
+  const [selectedFile, setSelectedFile] = useState<string>('manifest.json');
+  const [fileContent, setFileContent] = useState<string>('');
+  const [loadingFile, setLoadingFile] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/extension/files')
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.files)) setFiles(d.files);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!selectedFile) return;
+    setLoadingFile(true);
+    fetch(`/api/extension/file?name=${encodeURIComponent(selectedFile)}`)
+      .then((r) => r.json())
+      .then((d) => setFileContent(d.content || ''))
+      .catch(() => setFileContent('Dosya içeriği okunamadı.'))
+      .finally(() => setLoadingFile(false));
+  }, [selectedFile]);
+
+  async function handleCopyCode() {
+    await navigator.clipboard.writeText(fileContent);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 1400);
+  }
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <h1 className="text-2xl font-semibold text-slate-900 dark:text-white">
+          Ayarlar ve Uzantı Paketi
+        </h1>
+        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          Çeviri tercihlerinizi yönetin, Firefox veya Chrome ZIP paketini indirin ve kaynak dosyalarını inceleyin.
+        </p>
+      </div>
+
+      {/* Download & Install Instructions */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+              Kurulabilir Tarayıcı Uzantısı Paketleri
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              İki tarayıcı için de doğrulanmış Manifest V3 yapısında tek tıkla indirilebilir arşiv.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href="/api/extension/download?target=firefox"
+              download="lingua-ai-firefox.zip"
+              className="inline-flex items-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-4 py-2 text-sm font-semibold text-white hover:opacity-95 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-4 w-4" />
+              Firefox ZIP İndir
+            </a>
+            <a
+              href="/api/extension/download?target=chrome"
+              download="lingua-ai-chrome.zip"
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm font-semibold text-slate-900 dark:text-white hover:border-indigo-500 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-4 w-4" />
+              Chrome ZIP İndir
+            </a>
+          </div>
+        </div>
+
+        <div className="grid gap-5 md:grid-cols-2 border-t border-slate-100 dark:border-slate-800 pt-5">
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Mozilla Firefox Kurulumu
+            </h3>
+            <ol className="list-decimal list-inside space-y-1.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              <li><code className="font-mono text-xs">lingua-ai-firefox.zip</code> dosyasını bir klasöre çıkartın.</li>
+              <li>Firefox adres çubuğuna <code className="font-mono text-xs">about:debugging#/runtime/this-firefox</code> yazın.</li>
+              <li><strong>Geçici Eklenti Yükle...</strong> düğmesine tıklayın ve klasördeki <code className="font-mono text-xs">manifest.json</code> dosyasını seçin.</li>
+              <li>Uzantı içindeki <strong>Ayarlar</strong> sekmesinden LibreTranslate sunucu adresinizi (ör. <code className="font-mono text-xs">http://127.0.0.1:5000</code> veya <code className="font-mono text-xs">https://libretranslate.com</code>) tanımlayın.</li>
+            </ol>
+          </div>
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Google Chrome / Edge / Brave Kurulumu
+            </h3>
+            <ol className="list-decimal list-inside space-y-1.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              <li><code className="font-mono text-xs">lingua-ai-chrome.zip</code> dosyasını bir klasöre çıkartın.</li>
+              <li>Adres çubuğuna <code className="font-mono text-xs">chrome://extensions</code> yazın.</li>
+              <li>Sağ üstteki <strong>Geliştirici modu</strong> anahtarını açın.</li>
+              <li><strong>Paketlenmemiş öğe yükle</strong> düğmesiyle klasörü seçin.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      {/* Multi-Provider Automatic Fallback Chain Guide */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] p-6 space-y-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+              Otomatik Çoklu API Geçiş Zinciri (DeepL → MyMemory → LibreTranslate)
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              LINGUA AI her zaman en kaliteli çeviri motorundan başlar. Bir anahtarın kotası dolduğunda (456/429/403) otomatik olarak sıradaki anahtara veya motora geçer. Tüm anahtarlarınız cihazınızda <strong>AES-GCM 256-bit</strong> ile şifrelenir.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-4 border-t border-slate-100 dark:border-slate-800 pt-5">
+          <div className="space-y-1.5">
+            <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400">01. En İyi Çeviri</div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">DeepL API (Free/Pro)</div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              İlk sırada denenir; ücretsiz planda aylık 500.000 karakter verir. Birden fazla anahtar eklerseniz biri bitince otomatik diğerine geçer.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400">02. Ücretsiz Yedek</div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">MyMemory API</div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              DeepL anahtarı yoksa veya kotası dolduysa devreye girer. API anahtarı veya e-posta adresiyle günlük 50.000 karaktere kadar çalışır.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400">03. Kotasız Son Yedek</div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">LibreTranslate + Tesseract</div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              Tüm kotalar bittiğinde yerel Docker LibreTranslate (<code className="font-mono">http://127.0.0.1:5000</code>) ve gömülü Tesseract.js OCR kesintisiz devam eder.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400">04. Şifreli Kasa</div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">AES-GCM 256-bit</div>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              Rastgele 16B salt + 12B IV ve <strong>PBKDF2 (100.000 tur)</strong> ile şifrelenerek yalnızca cihazınızdaki <code>browser.storage.local</code> alanında saklanır.
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-lg bg-slate-50 dark:bg-[#0B0D14] border border-slate-200 dark:border-slate-800 px-4 py-3 text-xs font-mono text-slate-600 dark:text-slate-300 overflow-x-auto">
+          1. DeepL (çoklu anahtar) → 2. MyMemory (anahtar/e-posta) → 3. LibreTranslate (yerel/bulut) &nbsp;|&nbsp; OCR: Yerel Tesseract.js
+        </div>
+
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+          Not: Kaynak kodda hiçbir sabit API anahtarı bulunmaz. Web panelinde anahtarlar yalnızca sunucu ortam değişkenlerinden (<code className="font-mono">DEEPL_API_KEY</code>, <code className="font-mono">MYMEMORY_API_KEY</code>, <code className="font-mono">LIBRETRANSLATE_URL</code>) okunur.
+        </p>
+      </div>
+
+      {/* Preferences & Privacy */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] p-6 space-y-4">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            Genel Tercihler
+          </h2>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Görünüm Teması
+            </label>
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-[#0B0D14] p-1 w-fit">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ theme: 'dark' })}
+                className={`rounded-md px-4 py-1.5 text-xs font-medium cursor-pointer ${
+                  settings.theme === 'dark'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500'
+                }`}
+              >
+                Koyu Tema
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ theme: 'light' })}
+                className={`rounded-md px-4 py-1.5 text-xs font-medium cursor-pointer ${
+                  settings.theme === 'light'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500'
+                }`}
+              >
+                Açık Tema
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Varsayılan Hedef Dil
+            </label>
+            <select
+              value={settings.targetLang}
+              onChange={(e) => onUpdateSettings({ targetLang: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+            >
+              {LANGUAGES.filter((l) => l.code !== 'auto').map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Varsayılan Çeviri Üslubu
+            </label>
+            <select
+              value={settings.style}
+              onChange={(e) => onUpdateSettings({ style: e.target.value as TranslationStyle })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+            >
+              {STYLE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label} — {opt.hint}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] p-6 space-y-4">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <ShieldCheck className="h-4.5 w-4.5 text-emerald-500" />
+            Gizlilik ve Kısayollar
+          </h2>
+
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.saveHistory}
+              onChange={(e) => onUpdateSettings({ saveHistory: e.target.checked })}
+              className="mt-1 accent-indigo-600"
+            />
+            <div>
+              <div className="text-sm font-medium text-slate-900 dark:text-white">
+                Çeviri geçmişini yerel olarak kaydet
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Yalnızca kendi tarayıcınızda tutulur; sunucuya kaydedilmez.
+              </div>
+            </div>
+          </label>
+
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.showFloatingButton}
+              onChange={(e) => onUpdateSettings({ showFloatingButton: e.target.checked })}
+              className="mt-1 accent-indigo-600"
+            />
+            <div>
+              <div className="text-sm font-medium text-slate-900 dark:text-white">
+                Metin seçiminde yüzen çeviri düğmesi
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Tarayıcı uzantısında seçili kelimelerin yanında hızlı çeviri düğmesi gösterir.
+              </div>
+            </div>
+          </label>
+
+          <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+            <div className="font-semibold text-slate-900 dark:text-white">Uzantı Klavye Kısayolları</div>
+            <div className="flex justify-between">
+              <span>Hızlı Çeviri Panelini Aç</span>
+              <code className="font-mono text-slate-500 dark:text-slate-400">Alt+T</code>
+            </div>
+            <div className="flex justify-between">
+              <span>Ekran Bölgesi Seç ve Çevir</span>
+              <code className="font-mono text-slate-500 dark:text-slate-400">Alt+S</code>
+            </div>
+            <div className="flex justify-between">
+              <span>Tüm Sayfayı Çevir / Geri Al</span>
+              <code className="font-mono text-slate-500 dark:text-slate-400">Alt+P</code>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Interactive Extension Source Code Inspector */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+            <FileCode2 className="h-4 w-4 text-indigo-500" />
+            Uzantı Kaynak Dosyaları (extension/)
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 cursor-pointer"
+          >
+            {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            {copiedCode ? 'Kopyalandı' : 'Kodu Kopyala'}
+          </button>
+        </div>
+
+        <div className="grid md:grid-cols-[240px_1fr]">
+          <div className="border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-2 max-h-[420px] overflow-y-auto">
+            {files
+              .filter((f) => !f.isBinary)
+              .map((f) => (
+                <button
+                  key={f.name}
+                  type="button"
+                  onClick={() => setSelectedFile(f.name)}
+                  className={`flex w-full items-center justify-between rounded-md px-3 py-1.5 text-left text-xs font-mono cursor-pointer ${
+                    selectedFile === f.name
+                      ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-medium'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span className="truncate">{f.name}</span>
+                  <span className="ml-2 text-[10px] opacity-60 tabular-nums shrink-0">
+                    {Math.max(1, Math.round(f.size / 1024))}KB
+                  </span>
+                </button>
+              ))}
+          </div>
+
+          <pre className="p-4 text-xs font-mono leading-relaxed text-slate-800 dark:text-slate-200 overflow-auto max-h-[420px] bg-white dark:bg-[#0E111B]">
+            {loadingFile ? 'Yükleniyor...' : fileContent}
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
+}

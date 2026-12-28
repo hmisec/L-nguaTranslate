@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LINGUA AI — Tam Kontrol Paneli & Ayarlar</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="icons/icon-48.png" alt="LINGUA AI" />
+          <span>LINGUA AI</span>
+        </div>
+        <nav class="nav">
+          <button class="nav-btn active" data-section="anasayfa" type="button">Ana Sayfa</button>
+          <button class="nav-btn" data-section="metin" type="button">Metin Çevirisi</button>
+          <button class="nav-btn" data-section="gorsel" type="button">Görsel Çevirisi</button>
+          <button class="nav-btn" data-section="ekran" type="button">Ekran Görüntüsü Çevirisi</button>
+          <button class="nav-btn" data-section="sayfa" type="button">Web Sayfası Çevirisi</button>
+          <button class="nav-btn" data-section="pdf" type="button">PDF Çevirisi</button>
+          <button class="nav-btn" data-section="sozluk" type="button">Kelime Sözlüğü</button>
+          <button class="nav-btn" data-section="gecmis" type="button">Çeviri Geçmişi</button>
+          <button class="nav-btn" data-section="favoriler" type="button">Favoriler</button>
+          <button class="nav-btn" data-section="ayarlar" type="button">Ayarlar</button>
+        </nav>
+        <div class="sidebar-foot">
+          <button id="btn-theme-opt" class="secondary-btn full" type="button">Tema Değiştir</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <section id="sec-anasayfa" class="page active">
+          <h1>LINGUA AI Kontrol Merkezi</h1>
+          <p class="lead">
+            Firefox ve Chrome için geliştirilen yapay zeka destekli metin, görsel (OCR), ekran görüntüsü, web sayfası ve PDF çeviri asistanınız.
+          </p>
+          <div class="kpi-row">
+            <div class="card">
+              <div class="kpi-label">Kayıtlı Çeviri</div>
+              <div id="kpi-history" class="kpi-value">0</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Favori Kayıt</div>
+              <div id="kpi-favs" class="kpi-value">0</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Desteklenen Dil</div>
+              <div class="kpi-value">55+</div>
+            </div>
+          </div>
+          <div class="quick-grid">
+            <button class="card action-card" data-goto="metin" type="button">
+              <strong>Metin Çevirisi</strong>
+              <span>Bağlama duyarlı çeviri, dilbilgisi ve özetleme</span>
+            </button>
+            <button class="card action-card" data-goto="gorsel" type="button">
+              <strong>Görsel Çevirisi</strong>
+              <span>OCR ile fotoğraf üzerindeki metinleri düzeni koruyarak çevir</span>
+            </button>
+            <button class="card action-card" data-goto="ekran" type="button">
+              <strong>Ekran Görüntüsü Çevirisi</strong>
+              <span>Ekrandan bölge yakala veya panodan yapıştır</span>
+            </button>
+            <button class="card action-card" data-goto="pdf" type="button">
+              <strong>PDF Çevirisi</strong>
+              <span>Dijital ve taranmış PDF belgelerini sayfa sayfa çevir</span>
+            </button>
+          </div>
+        </section>
+
+        <section id="sec-metin" class="page">
+          <h1>Metin Çevirisi</h1>
+          <div class="toolbar">
+            <select id="opt-src-lang"></select>
+            <select id="opt-tgt-lang"></select>
+            <select id="opt-style">
+              <option value="dogal">Doğal</option>
+              <option value="resmi">Resmi</option>
+              <option value="gunluk">Günlük</option>
+              <option value="akademik">Akademik</option>
+              <option value="teknik">Teknik</option>
+            </select>
+          </div>
+          <div class="split">
+            <div class="card">
+              <textarea id="opt-src-text" rows="8" placeholder="Çevirmek veya analiz etmek istediğiniz metni girin..."></textarea>
+              <div class="btn-row">
+                <button id="opt-btn-translate" class="primary-btn" type="button">Çevir ve Analiz Et</button>
+                <button id="opt-btn-summarize" class="secondary-btn" type="button">Özetle</button>
+                <button id="opt-btn-simplify" class="secondary-btn" type="button">Sadeleştir</button>
+                <button id="opt-btn-grammar" class="secondary-btn" type="button">Dilbilgisi Kontrol</button>
+              </div>
+            </div>
+            <div class="card">
+              <div id="opt-text-meta" class="meta">Sonuç burada görünecek</div>
+              <div id="opt-text-result" class="output"></div>
+              <div class="btn-row">
+                <button id="opt-btn-copy-text" class="secondary-btn" type="button">Kopyala</button>
+                <button id="opt-btn-speak-text" class="secondary-btn" type="button">Seslendir</button>
+              </div>
+            </div>
+          </div>
+          <div id="opt-text-details" class="details-grid"></div>
+        </section>
+
+        <section id="sec-gorsel" class="page">
+          <h1>Görsel Çevirisi (OCR)</h1>
+          <div class="card upload-bar">
+            <input id="opt-img-input" type="file" accept="image/*" />
+            <button id="opt-img-translate" class="primary-btn" type="button">Görseli Çevir</button>
+            <button id="opt-img-download" class="secondary-btn" type="button">Çevrilen Görseli İndir</button>
+            <button id="opt-img-copy" class="secondary-btn" type="button">Metni Kopyala</button>
+          </div>
+          <div id="opt-img-status" class="meta"></div>
+          <div class="split">
+            <div class="card">
+              <div class="meta">Orijinal Görsel</div>
+              <img id="opt-img-original" class="preview-img" alt="Orijinal görsel" hidden />
+            </div>
+            <div class="card">
+              <div class="meta">Düzeni Koruyan Çeviri</div>
+              <canvas id="opt-img-canvas" class="preview-canvas" hidden></canvas>
+            </div>
+          </div>
+          <div class="card">
+            <div class="meta">Çıkarılan ve Çevrilen Metin</div>
+            <div id="opt-img-text" class="output"></div>
+          </div>
+        </section>
+
+        <section id="sec-ekran" class="page">
+          <h1>Ekran Görüntüsü Çevirisi</h1>
+          <div class="card upload-bar">
+            <button id="opt-screen-capture" class="primary-btn" type="button">Aktif Sekmeden Bölge Seç</button>
+            <input id="opt-screen-file" type="file" accept="image/*" />
+            <span class="meta">İpucu: Ekran görüntüsünü doğrudan Ctrl+V ile bu sayfaya yapıştırabilirsiniz.</span>
+          </div>
+          <div id="opt-screen-status" class="meta"></div>
+          <div class="split">
+            <div class="card">
+              <img id="opt-screen-img" class="preview-img" alt="Ekran görüntüsü" hidden />
+            </div>
+            <div class="card">
+              <div id="opt-screen-result" class="output"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="sec-sayfa" class="page">
+          <h1>Web Sayfası Çevirisi</h1>
+          <div class="card">
+            <p class="lead">
+              Herhangi bir web sayfasında sağ alttaki <strong>Sayfayı Çevir</strong> düğmesine tıklayın, sağ tıklayıp <strong>Tüm Sayfayı LINGUA AI ile Çevir</strong> seçeneğini kullanın veya <code>Alt+P</code> kısayoluna basın.
+            </p>
+            <p class="meta">
+              Sayfa yapısı, görseller ve bağlantılar korunarak çeviri yapılır; dinamik eklenen içerikler MutationObserver ile izlenir ve tek tıkla orijinal metne geri dönülebilir.
+            </p>
+            <button id="opt-btn-translate-active-tab" class="primary-btn" type="button">Etkin Sekmeyi Çevir</button>
+          </div>
+        </section>
+
+        <section id="sec-pdf" class="page">
+          <h1>PDF Çevirisi</h1>
+          <div class="card upload-bar">
+            <input id="opt-pdf-input" type="file" accept="application/pdf" />
+            <button id="opt-pdf-translate" class="primary-btn" type="button">PDF Çevir</button>
+            <button id="opt-pdf-dl-txt" class="secondary-btn" type="button">TXT İndir</button>
+            <button id="opt-pdf-dl-html" class="secondary-btn" type="button">HTML İndir</button>
+          </div>
+          <div id="opt-pdf-status" class="meta"></div>
+          <div id="opt-pdf-pages" class="record-stack"></div>
+        </section>
+
+        <section id="sec-sozluk" class="page">
+          <h1>Kelime Sözlüğü</h1>
+          <div class="card upload-bar">
+            <input id="opt-dict-input" type="text" placeholder="Bir kelime veya deyim yazın (ör. serendipity)..." />
+            <button id="opt-dict-btn" class="primary-btn" type="button">Sorgula</button>
+          </div>
+          <div id="opt-dict-result" class="card output">Sözlük sonucu burada görünecek.</div>
+        </section>
+
+        <section id="sec-gecmis" class="page">
+          <h1>Çeviri Geçmişi</h1>
+          <div class="card upload-bar">
+            <input id="opt-history-search" type="search" placeholder="Geçmiş içinde ara..." />
+            <button id="opt-history-clear" class="secondary-btn" type="button">Tümünü Temizle</button>
+          </div>
+          <div id="opt-history-list" class="record-stack"></div>
+        </section>
+
+        <section id="sec-favoriler" class="page">
+          <h1>Favoriler</h1>
+          <div id="opt-favs-list" class="record-stack"></div>
+        </section>
+
+        <section id="sec-ayarlar" class="page">
+          <h1>Ayarlar & Çoklu API Öncelik Zinciri</h1>
+
+          <div class="card form-stack">
+            <h3>Otomatik Geçiş Sırası (Canlı Durum)</h3>
+            <p class="meta">
+              Çeviri her zaman en kaliteli motordan başlar. Bir anahtarın kotası dolduğunda (<strong>456 / 429 / 403</strong>) otomatik olarak soğuma süresine alınır ve işlem kesilmeden sıradaki anahtar veya motora geçilir.
+            </p>
+            <div id="cfg-chain-list" class="chain-list"></div>
+            <div class="btn-row">
+              <button id="cfg-chain-refresh" class="secondary-btn" type="button">Durumu Yenile</button>
+              <button id="cfg-chain-reset" class="secondary-btn" type="button">Bekleme Sürelerini Sıfırla</button>
+            </div>
+          </div>
+
+          <div class="card form-stack">
+            <h3>1. Öncelik: DeepL API (En Doğal Çeviri)</h3>
+            <p class="meta">
+              Ücretsiz planda aylık <strong>500.000 karakter</strong> verir. Birden fazla anahtarınız varsa her satıra bir tane yazabilirsiniz; biri bitince otomatik diğerine geçer. Anahtarlar <strong>AES-GCM 256-bit</strong> ile şifrelenir.
+            </p>
+            <label>
+              <span>DeepL API Anahtarları (Her satıra bir anahtar · ör. xxxxxxxx:fx)</span>
+              <textarea id="cfg-deepl-keys" class="key-textarea" rows="2" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx" autocomplete="off"></textarea>
+            </label>
+            <div class="btn-row">
+              <button id="cfg-save-deepl" class="primary-btn" type="button">DeepL Anahtarlarını Kaydet</button>
+              <button id="cfg-test-deepl" class="secondary-btn" type="button">Kota & Bağlantı Test Et</button>
+              <button id="cfg-clear-deepl" class="secondary-btn" type="button">DeepL Anahtarlarını Sil</button>
+            </div>
+            <div id="cfg-deepl-info" class="meta"></div>
+          </div>
+
+          <div class="card form-stack">
+            <h3>2. Öncelik: MyMemory API (Ücretsiz Yedek Çeviri)</h3>
+            <p class="meta">
+              DeepL anahtarı yoksa veya kotası dolduysa çeviri otomatik olarak <strong>MyMemory</strong> servisine geçer. Buraya <strong>MyMemory API anahtarınızı</strong> veya ücretsiz limiti günlük <strong>5.000'den 50.000 karaktere</strong> çıkaran <strong>e-posta adresinizi</strong> yazabilirsiniz (birden fazla eklerseniz her satıra bir tane). Görsel OCR ise yerel <strong>Tesseract.js</strong> ile kotasız çalışır.
+            </p>
+            <label>
+              <span>MyMemory API Anahtarı veya E-posta (Her satıra bir kayıt)</span>
+              <textarea id="cfg-mymemory-keys" class="key-textarea" rows="2" placeholder="ornek@mail.com veya MyMemory API anahtarınız" autocomplete="off"></textarea>
+            </label>
+            <div class="btn-row">
+              <button id="cfg-save-mymemory" class="primary-btn" type="button">MyMemory Kaydet</button>
+              <button id="cfg-test-mymemory" class="secondary-btn" type="button">MyMemory Test Et</button>
+              <button id="cfg-clear-mymemory" class="secondary-btn" type="button">MyMemory Sil</button>
+            </div>
+            <div id="cfg-mymemory-info" class="meta"></div>
+          </div>
+
+          <div class="card form-stack">
+            <h3>3. Öncelik (Son Yedek): LibreTranslate & Genel Tercihler</h3>
+            <p class="meta">
+              Yukarıdaki anahtarlar yoksa veya tümünün kotası dolduysa işlem kesilmez; yerel Docker <strong>LibreTranslate</strong> sunucunuz (kotasız, sınırsız) devreye girer.
+            </p>
+            <label>
+              <span>LibreTranslate Sunucu Adresi</span>
+              <input id="cfg-libre-url" type="text" placeholder="http://127.0.0.1:5000 veya https://libretranslate.com" />
+            </label>
+            <div class="btn-row">
+              <button id="cfg-preset-local" class="secondary-btn" type="button">Yerel Docker (http://127.0.0.1:5000) Kullan</button>
+            </div>
+            <label>
+              <span>LibreTranslate API Anahtarı (Yerel Docker'da boş bırakın)</span>
+              <input id="cfg-libre-key" type="password" placeholder="Varsa bulut LibreTranslate API anahtarınız" autocomplete="off" />
+            </label>
+            <label>
+              <span>Varsayılan Hedef Dil</span>
+              <select id="cfg-target-lang"></select>
+            </label>
+            <label>
+              <span>Yedek Yerel OCR Dili (Tesseract.js — Kotasız)</span>
+              <select id="cfg-ocr-lang">
+                <option value="eng">İngilizce (Hızlı)</option>
+                <option value="eng+tur">İngilizce + Türkçe</option>
+                <option value="tur">Türkçe</option>
+                <option value="deu">Almanca</option>
+                <option value="fra">Fransızca</option>
+                <option value="spa">İspanyolca</option>
+                <option value="ita">İtalyanca</option>
+                <option value="por">Portekizce</option>
+                <option value="rus">Rusça</option>
+                <option value="jpn">Japonca</option>
+                <option value="kor">Korece</option>
+                <option value="chi_sim">Çince (Basitleştirilmiş)</option>
+                <option value="ara">Arapça</option>
+              </select>
+            </label>
+            <label>
+              <span>Varsayılan Çeviri Stili</span>
+              <select id="cfg-style">
+                <option value="dogal">Doğal</option>
+                <option value="resmi">Resmi</option>
+                <option value="gunluk">Günlük</option>
+                <option value="akademik">Akademik</option>
+                <option value="teknik">Teknik</option>
+              </select>
+            </label>
+            <label class="checkbox-row">
+              <input id="cfg-floating" type="checkbox" />
+              <span>Web sayfalarında yüzen çeviri düğmesini göster</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="cfg-img-hover" type="checkbox" />
+              <span>Görsellerin üzerine gelince hızlı çeviri düğmesini göster</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="cfg-history" type="checkbox" />
+              <span>Çevirileri yerel geçmişe kaydet</span>
+            </label>
+            <div class="btn-row">
+              <button id="cfg-save" class="primary-btn" type="button">Kaydet ve Şifrele</button>
+              <button id="cfg-test" class="secondary-btn" type="button">LibreTranslate Test Et</button>
+              <button id="cfg-clear-key" class="secondary-btn" type="button">Anahtarı Sil</button>
+            </div>
+            <div id="cfg-vault-info" class="meta"></div>
+            <div id="cfg-status" class="meta"></div>
+          </div>
+
+          <div class="card">
+            <h3>API Anahtarları Nasıl Şifrelenir ve Saklanır?</h3>
+            <p class="meta">
+              1. Anahtarlarınız hiçbir zaman düz metin olarak kaydedilmez veya kaynak koda yazılmaz.
+            </p>
+            <p class="meta">
+              2. Kaydet düğmesine bastığınızda tarayıcının yerleşik <strong>Web Crypto API</strong> motoru rastgele 16 bayt salt ve 12 bayt IV üretir.
+            </p>
+            <p class="meta">
+              3. <strong>PBKDF2 (SHA-256, 100.000 iterasyon)</strong> ile türetilen 256-bit <strong>AES-GCM</strong> anahtarıyla şifrelenip yalnızca cihazınızdaki <code>browser.storage.local</code> alanında tutulur.
+            </p>
+            <p class="meta">
+              4. Her çeviri isteği sırasında anahtarlar yalnızca bellekte çözülür ve doğrudan ilgili sağlayıcıya (DeepL, MyMemory veya LibreTranslate) iletilir.
+            </p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="browser-polyfill.js"></script>
+    <script src="libre-service.js"></script>
+    <script src="deepl-service.js"></script>
+    <script src="mymemory-service.js"></script>
+    <script src="gemini-service.js"></script>
+    <script src="router-service.js"></script>
+    <script src="vendor/tesseract/tesseract.min.js"></script>
+    <script src="ocr-service.js"></script>
+    <script src="translation.js"></script>
+    <script src="image-translation.js"></script>
+    <script src="screenshot.js"></script>
+    <script src="pdf-translation.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

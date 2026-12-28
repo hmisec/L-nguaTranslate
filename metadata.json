@@ -1,0 +1,6 @@
+{
+  "name": "LINGUA AI",
+  "description": "Firefox ve Chrome uyumlu, yapay zeka destekli metin, görsel (OCR), ekran görüntüsü, web sayfası ve PDF çeviri uzantısı ve canlı çalışma alanı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
