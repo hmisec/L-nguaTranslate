@@ -1,16 +1,32 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Download, FileCode2, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Cpu, Download, FileCode2, Save, ShieldCheck } from 'lucide-react';
 import {
   AppSettings,
   LANGUAGES,
+  RuntimeApiConfig,
   STYLE_OPTIONS,
   TranslationStyle,
+  loadApiConfig,
+  saveApiConfig,
 } from '../lib/languages';
 
 interface ExtFileMeta {
   name: string;
   size: number;
   isBinary: boolean;
+}
+
+interface HealthInfo {
+  chain?: string[];
+  deeplKeyCount?: number;
+  geminiKeyCount?: number;
+  openaiConfigured?: boolean;
+  azureConfigured?: boolean;
+  googleCloudConfigured?: boolean;
+  googleFreeReady?: boolean;
+  lingvaReady?: boolean;
+  mymemoryKeyCount?: number;
+  libreUrl?: string;
 }
 
 interface SettingsSectionProps {
@@ -24,6 +40,9 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
   const [fileContent, setFileContent] = useState<string>('');
   const [loadingFile, setLoadingFile] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [apiConfig, setApiConfig] = useState<RuntimeApiConfig>(() => loadApiConfig());
+  const [apiSaved, setApiSaved] = useState(false);
+  const [health, setHealth] = useState<HealthInfo | null>(null);
 
   useEffect(() => {
     fetch('/api/extension/files')
@@ -32,7 +51,17 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
         if (Array.isArray(d.files)) setFiles(d.files);
       })
       .catch(() => {});
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((d) => setHealth(d))
+      .catch(() => {});
   }, []);
+
+  function handleSaveApiConfig() {
+    saveApiConfig(apiConfig);
+    setApiSaved(true);
+    setTimeout(() => setApiSaved(false), 1800);
+  }
 
   useEffect(() => {
     if (!selectedFile) return;
@@ -169,12 +198,196 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
         </div>
 
         <div className="rounded-lg bg-slate-50 dark:bg-[#0B0D14] border border-slate-200 dark:border-slate-800 px-4 py-3 text-xs font-mono text-slate-600 dark:text-slate-300 overflow-x-auto">
-          1. DeepL (çoklu anahtar) → 2. MyMemory (anahtar/e-posta) → 3. LibreTranslate (yerel/bulut) &nbsp;|&nbsp; OCR: Yerel Tesseract.js
+          1. DeepL → 2. OpenAI (GPT-4o) → 3. Gemini → 4. Azure → 5. Google Cloud → 6. Google Translate (Ücretsiz) → 7. Lingva → 8. MyMemory → 9. LibreTranslate
+        </div>
+      </div>
+
+      {/* Interactive Translation API & Engine Configuration */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+              <Cpu className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                Çeviri API’leri ve Motor Önceliği
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Uygulama içi API anahtarlarınızı buradan ekleyin (tarayıcınızda saklanır). Anahtar girmeseniz bile <strong>Google Translate (Ücretsiz)</strong>, <strong>Lingva</strong> ve <strong>MyMemory</strong> otomatik çalışır.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveApiConfig}
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+          >
+            {apiSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+            {apiSaved ? 'Kaydedildi' : 'API Ayarlarını Kaydet'}
+          </button>
         </div>
 
-        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-          Not: Kaynak kodda hiçbir sabit API anahtarı bulunmaz. Web panelinde anahtarlar yalnızca sunucu ortam değişkenlerinden (<code className="font-mono">DEEPL_API_KEY</code>, <code className="font-mono">MYMEMORY_API_KEY</code>, <code className="font-mono">LIBRETRANSLATE_URL</code>) okunur.
-        </p>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 border-t border-slate-100 dark:border-slate-800 pt-5">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Öncelikli Çeviri Motoru
+            </label>
+            <select
+              value={apiConfig.preferredEngine || 'auto'}
+              onChange={(e) => setApiConfig({ ...apiConfig, preferredEngine: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="auto">Otomatik En İyi Zincir (Önerilen)</option>
+              <option value="deepl">DeepL API</option>
+              <option value="openai">OpenAI / Groq / OpenRouter</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="azure">Microsoft Azure Translator</option>
+              <option value="google_cloud">Google Cloud Translation</option>
+              <option value="google_free">Google Translate (Anahtarsız)</option>
+              <option value="lingva">Lingva Translate (Anahtarsız)</option>
+              <option value="mymemory">MyMemory API</option>
+              <option value="libretranslate">LibreTranslate</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              DeepL API Anahtarları {health?.deeplKeyCount ? `(Sunucu: ${health.deeplKeyCount})` : ''}
+            </label>
+            <input
+              type="password"
+              placeholder="Virgülle birden fazla anahtar..."
+              value={(apiConfig.deeplKeys || []).join(', ')}
+              onChange={(e) =>
+                setApiConfig({
+                  ...apiConfig,
+                  deeplKeys: e.target.value.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean),
+                })
+              }
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Gemini API Anahtarı (Metin + AI Vision OCR) {health?.geminiKeyCount ? `(Sunucu: ${health.geminiKeyCount})` : ''}
+            </label>
+            <input
+              type="password"
+              placeholder="AIza..."
+              value={(apiConfig.geminiKeys || []).join(', ')}
+              onChange={(e) =>
+                setApiConfig({
+                  ...apiConfig,
+                  geminiKeys: e.target.value.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean),
+                })
+              }
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              OpenAI / Groq / OpenRouter API Anahtarı
+            </label>
+            <input
+              type="password"
+              placeholder="sk-..."
+              value={apiConfig.openaiKey || ''}
+              onChange={(e) => setApiConfig({ ...apiConfig, openaiKey: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              OpenAI Base URL & Model
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="https://api.openai.com/v1"
+                value={apiConfig.openaiBaseUrl || ''}
+                onChange={(e) => setApiConfig({ ...apiConfig, openaiBaseUrl: e.target.value })}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+              />
+              <input
+                type="text"
+                placeholder="gpt-4o-mini"
+                value={apiConfig.openaiModel || ''}
+                onChange={(e) => setApiConfig({ ...apiConfig, openaiModel: e.target.value })}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Microsoft Azure Translator (Key + Bölge)
+            </label>
+            <div className="grid grid-cols-[1.5fr_1fr] gap-2">
+              <input
+                type="password"
+                placeholder="Azure Key"
+                value={apiConfig.azureKey || ''}
+                onChange={(e) => setApiConfig({ ...apiConfig, azureKey: e.target.value })}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+              />
+              <input
+                type="text"
+                placeholder="global / westeurope"
+                value={apiConfig.azureRegion || ''}
+                onChange={(e) => setApiConfig({ ...apiConfig, azureRegion: e.target.value })}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Google Cloud Translation Key
+            </label>
+            <input
+              type="password"
+              placeholder="İsteğe bağlı Cloud API Key"
+              value={apiConfig.googleCloudKey || ''}
+              onChange={(e) => setApiConfig({ ...apiConfig, googleCloudKey: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              MyMemory (API Key veya E-posta)
+            </label>
+            <input
+              type="text"
+              placeholder="ornek@mail.com"
+              value={(apiConfig.mymemoryKeys || []).join(', ')}
+              onChange={(e) =>
+                setApiConfig({
+                  ...apiConfig,
+                  mymemoryKeys: e.target.value.split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean),
+                })
+              }
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              LibreTranslate Sunucu URL
+            </label>
+            <input
+              type="text"
+              placeholder={health?.libreUrl || 'http://127.0.0.1:5000'}
+              value={apiConfig.libreUrl || ''}
+              onChange={(e) => setApiConfig({ ...apiConfig, libreUrl: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+          </div>
+        </div>
       </div>
 
       {/* Preferences & Privacy */}

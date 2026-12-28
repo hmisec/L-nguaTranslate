@@ -7,26 +7,45 @@ import path from 'path';
 import { ZipArchive } from 'archiver';
 import { GoogleGenAI } from '@google/genai';
 import { createWorker, type Worker as TesseractWorker } from 'tesseract.js';
+import {
+  azureTranslateBatch,
+  cacheGet,
+  cacheSet,
+  deeplTranslateBatch,
+  geminiTranslateBatch,
+  geminiVisionOcrTranslate,
+  getLangNameTr,
+  googleCloudTranslateBatch,
+  googleFreeTranslateBatch,
+  googleFreeTranslateOne,
+  isSlotCoolingDown,
+  lingvaTranslateBatch,
+  markSlotCooldown,
+  normalizeAllCapsForTranslation,
+  normalizeLangCode,
+  openaiTranslateBatch,
+  parseKeyList,
+  polishTranslatedText,
+  ProviderApiError,
+  type RuntimeApiConfig,
+} from './server-providers.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
 const EXT_DIR = path.resolve(ROOT_DIR, 'extension');
+const EXPORTS_DIR = path.resolve(ROOT_DIR, 'exports');
 const GEMINI_FALLBACK_MODEL = 'gemini-helium';
 const DEFAULT_LIBRE_URL = 'https://libretranslate.com';
 const LIBRE_TIMEOUT_MS = 20000;
-const MAX_TEXT_CACHE = 500;
 
-const geminiClients = String(process.env.GEMINI_API_KEY || '')
-  .split(/[\r\n,;]+/)
-  .map((k) => k.trim())
-  .filter(Boolean)
-  .map((apiKey) => ({
-    keyId: `gemini:${apiKey.slice(0, 6)}_${apiKey.slice(-4)}`,
-    client: new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    }),
-  }));
+const geminiClients = parseKeyList(process.env.GEMINI_API_KEY).map((apiKey) => ({
+  keyId: `gemini:${apiKey.slice(0, 6)}_${apiKey.slice(-4)}`,
+  apiKey,
+  client: new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  }),
+}));
 
 const geminiAi = geminiClients[0]?.client || null;
 
@@ -40,6 +59,8 @@ const EXTENSION_FILES = [
   'libre-service.js',
   'deepl-service.js',
   'mymemory-service.js',
+  'google-service.js',
+  'openai-service.js',
   'router-service.js',
   'ocr-service.js',
   'offscreen.html',
@@ -68,71 +89,12 @@ const EXTENSION_FILES = [
   'icons/icon-128.png',
 ];
 
-const LANG_NAMES_TR: Record<string, string> = {
-  auto: 'Otomatik',
-  tr: 'Türkçe',
-  en: 'İngilizce',
-  de: 'Almanca',
-  fr: 'Fransızca',
-  es: 'İspanyolca',
-  it: 'İtalyanca',
-  pt: 'Portekizce',
-  ru: 'Rusça',
-  ja: 'Japonca',
-  ko: 'Korece',
-  zh: 'Çince',
-  zt: 'Çince (Geleneksel)',
-  'zh-TW': 'Çince (Geleneksel)',
-  ar: 'Arapça',
-  fa: 'Farsça',
-  hi: 'Hintçe',
-  nl: 'Felemenkçe',
-  pl: 'Lehçe',
-  sv: 'İsveççe',
-  no: 'Norveççe',
-  da: 'Danca',
-  fi: 'Fince',
-  el: 'Yunanca',
-  cs: 'Çekçe',
-  sk: 'Slovakça',
-  hu: 'Macarca',
-  ro: 'Rumence',
-  bg: 'Bulgarca',
-  uk: 'Ukraynaca',
-  he: 'İbranice',
-  id: 'Endonezce',
-  ms: 'Malayca',
-  th: 'Tayca',
-  vi: 'Vietnamca',
-  az: 'Azerbaycanca',
-  ca: 'Katalanca',
-  sq: 'Arnavutça',
-  eo: 'Esperanto',
-  et: 'Estonca',
-  ga: 'İrlandaca',
-  lv: 'Letonca',
-  lt: 'Litvanca',
-  sl: 'Slovence',
-  tl: 'Tagalogca',
-  ur: 'Urduca',
-  bn: 'Bengalce',
-};
-
-function getLangNameTr(code: string): string {
-  const norm = String(code || 'auto').trim();
-  return LANG_NAMES_TR[norm] || LANG_NAMES_TR[norm.toLowerCase()] || norm.toUpperCase();
-}
-
 function normalizeLibreLang(code: string): string {
-  const c = String(code || 'auto').trim();
-  if (!c || c === 'auto') return 'auto';
-  if (c === 'zh-TW' || c === 'zh-Hant') return 'zt';
-  if (c === 'zh-CN' || c === 'zh-Hans') return 'zh';
-  return c.split('-')[0].toLowerCase();
+  return normalizeLangCode(code);
 }
 
-function getLibreConfig(): { baseUrl: string; apiKey: string } {
-  const rawUrl = String(process.env.LIBRETRANSLATE_URL || DEFAULT_LIBRE_URL).trim();
+function getLibreConfig(apiConfig?: RuntimeApiConfig): { baseUrl: string; apiKey: string } {
+  const rawUrl = String(apiConfig?.libreUrl || process.env.LIBRETRANSLATE_URL || DEFAULT_LIBRE_URL).trim();
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -144,7 +106,7 @@ function getLibreConfig(): { baseUrl: string; apiKey: string } {
   }
   const cleanPath = parsed.pathname.replace(/\/+$/, '');
   const baseUrl = `${parsed.origin}${cleanPath}`;
-  const apiKey = String(process.env.LIBRETRANSLATE_API_KEY || '').trim();
+  const apiKey = String(apiConfig?.libreKey || process.env.LIBRETRANSLATE_API_KEY || '').trim();
   return { baseUrl, apiKey };
 }
 
@@ -154,24 +116,6 @@ class LibreApiError extends Error {
     super(message);
     this.status = status;
   }
-}
-
-const textCache = new Map<string, { translatedText: string; detectedLangCode: string; alternatives: string[] }>();
-
-function cacheGet(key: string) {
-  const val = textCache.get(key);
-  if (!val) return null;
-  textCache.delete(key);
-  textCache.set(key, val);
-  return val;
-}
-
-function cacheSet(key: string, value: { translatedText: string; detectedLangCode: string; alternatives: string[] }) {
-  if (textCache.size >= MAX_TEXT_CACHE) {
-    const oldest = textCache.keys().next().value;
-    if (oldest) textCache.delete(oldest);
-  }
-  textCache.set(key, value);
 }
 
 function sanitizeString(value: unknown, maxLen: number): string {
@@ -197,8 +141,13 @@ function mapLibreError(status: number, rawMessage: string): LibreApiError {
   return new LibreApiError(status || 500, rawMessage ? `LibreTranslate Hatası: ${rawMessage}` : `Çeviri isteği başarısız oldu (${status}).`);
 }
 
-async function libreFetchJson(endpoint: string, payload: Record<string, unknown>, retries = 2): Promise<Record<string, unknown>> {
-  const { baseUrl, apiKey } = getLibreConfig();
+async function libreFetchJson(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  retries = 2,
+  apiConfig?: RuntimeApiConfig
+): Promise<Record<string, unknown>> {
+  const { baseUrl, apiKey } = getLibreConfig(apiConfig);
   const url = `${baseUrl}${endpoint}`;
   const body = apiKey ? { ...payload, api_key: apiKey } : payload;
 
@@ -252,35 +201,12 @@ async function libreFetchJson(endpoint: string, payload: Record<string, unknown>
   throw lastErr instanceof Error ? lastErr : new LibreApiError(500, 'LibreTranslate isteği başarısız.');
 }
 
-function normalizeAllCapsForTranslation(text: string): string {
-  const s = String(text || '').trim();
-  const letters = s.match(/[A-Za-z\u00C0-\u024F\u0400-\u04FF]/g);
-  if (!letters || letters.length < 4) return s;
-  const upperCount = letters.filter((ch) => ch === ch.toUpperCase() && ch !== ch.toLowerCase()).length;
-  if (upperCount / letters.length < 0.85) return s;
-  const lower = s.toLowerCase();
-  return lower.replace(/(^|[.!?]\s+)([a-z\u00e0-\u024f\u0430-\u044f])/g, (_, pre: string, ch: string) => pre + ch.toUpperCase());
-}
-
-function polishTranslatedText(text: string, targetLang: string): string {
-  let s = String(text || '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s+([.,!?;:…])/g, '$1')
-    .replace(/\.{3,}/g, '…')
-    .replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, '$1 $2')
-    .trim();
-  if (!s) return s;
-  const isTr = String(targetLang || '').toLowerCase().startsWith('tr');
-  const up = (ch: string) => (isTr ? ch.toLocaleUpperCase('tr-TR') : ch.toUpperCase());
-  s = s.replace(/(^|[.!?…]\s+)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu, (_, pre: string, ch: string) => pre + up(ch));
-  return s;
-}
-
 async function libreTranslateOne(
   text: string,
   sourceLang = 'auto',
   targetLang = 'tr',
-  alternatives = 0
+  alternatives = 0,
+  apiConfig?: RuntimeApiConfig
 ): Promise<{ translatedText: string; detectedLangCode: string; alternatives: string[] }> {
   const cleanText = String(text || '').trim();
   const src = normalizeLibreLang(sourceLang);
@@ -299,7 +225,7 @@ async function libreTranslateOne(
   };
   if (alternatives > 0) payload.alternatives = alternatives;
 
-  const data = await libreFetchJson('/translate', payload);
+  const data = await libreFetchJson('/translate', payload, 2, apiConfig);
   const detectedObj = data.detectedLanguage as { language?: string } | undefined;
   const detectedLangCode = String(detectedObj?.language || (src === 'auto' ? 'auto' : src));
   const translatedText = polishTranslatedText(String(data.translatedText || ''), tgt);
@@ -317,7 +243,8 @@ async function libreTranslateOne(
 async function libreTranslateBatch(
   items: string[],
   targetLang = 'tr',
-  sourceLang = 'auto'
+  sourceLang = 'auto',
+  apiConfig?: RuntimeApiConfig
 ): Promise<{ translations: string[]; detectedLangCode: string }> {
   const src = normalizeLibreLang(sourceLang);
   const tgt = normalizeLibreLang(targetLang);
@@ -348,12 +275,17 @@ async function libreTranslateBatch(
   if (uniqueTexts.length === 0) return { translations: results, detectedLangCode };
 
   try {
-    const data = await libreFetchJson('/translate', {
-      q: uniqueTexts.map(normalizeAllCapsForTranslation),
-      source: src,
-      target: tgt,
-      format: 'text',
-    });
+    const data = await libreFetchJson(
+      '/translate',
+      {
+        q: uniqueTexts.map(normalizeAllCapsForTranslation),
+        source: src,
+        target: tgt,
+        format: 'text',
+      },
+      2,
+      apiConfig
+    );
     const outArr = Array.isArray(data.translatedText) ? data.translatedText : null;
     if (!outArr || outArr.length !== uniqueTexts.length) {
       throw new Error('Batch yanıt dizisi eşleşmedi');
@@ -374,18 +306,16 @@ async function libreTranslateBatch(
     });
     return { translations: results, detectedLangCode };
   } catch (batchErr) {
-    // API anahtarı / erişim hatasını doğrudan bildir; tekil denemeyle zaman kaybetme
     if (batchErr instanceof LibreApiError && (batchErr.status === 403 || batchErr.status === 404)) {
       throw batchErr;
     }
-    // Bazı LibreTranslate sürümleri dizi `q` desteklemez; en fazla 4 paralel tekil istekle tamamla
     const concurrency = 4;
     let cursor = 0;
     const worker = async () => {
       while (cursor < uniqueTexts.length) {
         const current = cursor++;
         const orig = uniqueTexts[current];
-        const single = await libreTranslateOne(orig, src, tgt, 0);
+        const single = await libreTranslateOne(orig, src, tgt, 0, apiConfig);
         if (detectedLangCode === 'auto' && single.detectedLangCode && single.detectedLangCode !== 'auto') {
           detectedLangCode = single.detectedLangCode;
         }
@@ -399,163 +329,42 @@ async function libreTranslateBatch(
   }
 }
 
-// --- Çoklu API Öncelik ve Otomatik Yedekleme Yönlendiricisi (DeepL -> Gemini -> LibreTranslate) ---
-const providerCooldowns = new Map<string, { until: number; reason: string }>();
-
-function parseEnvKeyList(raw: string | undefined): string[] {
-  const seen = new Set<string>();
-  return String(raw || '')
-    .split(/[\r\n,;]+/)
-    .map((s) => s.trim())
-    .filter((s) => {
-      if (!s || seen.has(s)) return false;
-      seen.add(s);
-      return true;
-    });
+function getDeepLKeys(apiConfig?: RuntimeApiConfig): string[] {
+  const custom = parseKeyList(apiConfig?.deeplKeys);
+  const env = parseKeyList(process.env.DEEPL_API_KEY);
+  return parseKeyList([...custom, ...env]);
 }
 
-function getDeepLKeys(): string[] {
-  return parseEnvKeyList(process.env.DEEPL_API_KEY);
+function getGeminiKeys(apiConfig?: RuntimeApiConfig): string[] {
+  const custom = parseKeyList(apiConfig?.geminiKeys);
+  const env = geminiClients.map((g) => g.apiKey);
+  return parseKeyList([...custom, ...env]);
 }
 
-function isSlotCoolingDown(slotId: string): boolean {
-  const rec = providerCooldowns.get(slotId);
-  if (!rec) return false;
-  if (Date.now() >= rec.until) {
-    providerCooldowns.delete(slotId);
-    return false;
-  }
-  return true;
+function getMyMemoryEntries(apiConfig?: RuntimeApiConfig): string[] {
+  const custom = parseKeyList(apiConfig?.mymemoryKeys);
+  const env = parseKeyList(process.env.MYMEMORY_API_KEY);
+  return parseKeyList([...custom, ...env]);
 }
 
-function markSlotCooldown(slotId: string, err: unknown): void {
-  const status = Number((err as { status?: number })?.status || 0);
-  const msg = String((err as Error)?.message || err || '');
-  let durationMs = 45 * 1000;
-  let reason = 'Geçici hata';
-  if (status === 456 || /456|quota/i.test(msg)) {
-    durationMs = 6 * 60 * 60 * 1000;
-    reason = 'Aylık kota doldu (456)';
-  } else if (status === 401 || status === 403 || /403|api key/i.test(msg)) {
-    durationMs = 30 * 60 * 1000;
-    reason = 'Anahtar hatası (403)';
-  } else if (status === 429 || /429|resource_exhausted|rate/i.test(msg)) {
-    durationMs = /day|daily/i.test(msg) ? 20 * 60 * 1000 : 2 * 60 * 1000;
-    reason = 'Kota/hız sınırı (429)';
-  }
-  providerCooldowns.set(slotId, { until: Date.now() + durationMs, reason });
-}
-
-const DEEPL_SUPPORTED_TARGETS = new Set([
-  'AR', 'BG', 'CS', 'DA', 'DE', 'EL', 'EN', 'EN-GB', 'EN-US', 'ES', 'ET',
-  'FI', 'FR', 'HU', 'ID', 'IT', 'JA', 'KO', 'LT', 'LV', 'NB', 'NL', 'PL',
-  'PT', 'PT-BR', 'PT-PT', 'RO', 'RU', 'SK', 'SL', 'SV', 'TR', 'UK',
-  'ZH', 'ZH-HANS', 'ZH-HANT',
-]);
-
-function mapDeepLLang(code: string, isTarget: boolean): string | null {
-  const c = String(code || '').trim().toLowerCase();
-  if (!c || c === 'auto') return isTarget ? 'TR' : null;
-  if (c === 'zh-tw' || c === 'zh-hant' || c === 'zt') return isTarget ? 'ZH-HANT' : 'ZH';
-  if (c === 'zh-cn' || c === 'zh-hans' || c === 'zh') return isTarget ? 'ZH-HANS' : 'ZH';
-  if (c === 'en') return isTarget ? 'EN-US' : 'EN';
-  if (c === 'pt') return isTarget ? 'PT-PT' : 'PT';
-  if (c === 'no' || c === 'nb' || c === 'nn') return 'NB';
-  return c.split('-')[0].toUpperCase();
-}
-
-async function deeplTranslateBatch(
-  items: string[],
-  targetLang: string,
-  sourceLang: string,
-  apiKey: string
-): Promise<{ translations: string[]; detectedLangCode: string }> {
-  const targetCode = mapDeepLLang(targetLang, true) || 'TR';
-  if (!DEEPL_SUPPORTED_TARGETS.has(targetCode)) {
-    throw new LibreApiError(400, `DeepL hedef dili desteklemiyor: ${targetLang}`);
-  }
-  const baseUrl = apiKey.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com';
-  const payload: Record<string, unknown> = {
-    text: items.map(normalizeAllCapsForTranslation),
-    target_lang: targetCode,
-  };
-  const srcCode = mapDeepLLang(sourceLang, false);
-  if (srcCode && DEEPL_SUPPORTED_TARGETS.has(srcCode)) {
-    payload.source_lang = srcCode;
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LIBRE_TIMEOUT_MS);
-  try {
-    const res = await fetch(`${baseUrl}/v2/translate`, {
-      method: 'POST',
-      headers: {
-        Authorization: `DeepL-Auth-Key ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    const raw = await res.text();
-    if (!res.ok) {
-      throw new LibreApiError(res.status, `DeepL hatası (${res.status}): ${raw.slice(0, 180)}`);
-    }
-    const data = JSON.parse(raw) as {
-      translations?: Array<{ text?: string; detected_source_language?: string }>;
-    };
-    const arr = Array.isArray(data.translations) ? data.translations : [];
-    const translations = items.map((orig, idx) =>
-      polishTranslatedText(String(arr[idx]?.text ?? orig), targetLang)
-    );
-    const detectedLangCode = String(arr[0]?.detected_source_language || sourceLang || 'auto').toLowerCase();
-    return { translations, detectedLangCode };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function geminiTranslateBatch(
-  items: string[],
-  targetLang: string,
-  sourceLang: string,
-  style: string,
-  client: GoogleGenAI
-): Promise<{ translations: string[]; detectedLangCode: string }> {
-  const tgtLabel = getLangNameTr(targetLang);
-  const srcLabel = sourceLang && sourceLang !== 'auto' ? getLangNameTr(sourceLang) : 'otomatik algılanan dil';
-  const prompt = `Aşağıdaki JSON dizisindeki her metni ${srcLabel} dilinden ${tgtLabel} diline çevir (üslup: ${style || 'doğal'}).
-Çizgi roman/diyalog ifadelerini doğal ve deyimlerine uygun çevir; açıklama ekleme.
-Sadece şu JSON formatında yanıt ver:
-{"detectedLangCode":"en","translations":["çeviri 1"]}
-
-Girdi:
-${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
-
-  const interaction = await client.interactions.create({
-    model: GEMINI_FALLBACK_MODEL,
-    system_instruction: 'Profesyonel çevirmensin. Yalnızca geçerli JSON döndür.',
-    input: prompt,
-    store: false,
-  });
-  const raw = String(interaction.output_text || '')
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  const parsed = JSON.parse(raw) as { detectedLangCode?: string; translations?: string[] };
-  if (!Array.isArray(parsed.translations) || parsed.translations.length !== items.length) {
-    throw new Error('Gemini toplu çeviri dizi uzunluğu eşleşmedi.');
-  }
-  return {
-    detectedLangCode: String(parsed.detectedLangCode || sourceLang || 'auto').toLowerCase(),
-    translations: parsed.translations.map((t) => polishTranslatedText(String(t || ''), targetLang)),
-  };
-}
+const DEFAULT_ENGINE_ORDER = [
+  'deepl',
+  'openai',
+  'gemini',
+  'azure',
+  'google_cloud',
+  'google_free',
+  'lingva',
+  'mymemory',
+  'libretranslate',
+];
 
 async function routedTranslateBatch(
   items: string[],
   targetLang = 'tr',
   sourceLang = 'auto',
-  style = 'dogal'
+  style = 'dogal',
+  apiConfig?: RuntimeApiConfig
 ): Promise<{ translations: string[]; detectedLangCode: string; engine: string }> {
   const src = normalizeLibreLang(sourceLang);
   const tgt = normalizeLibreLang(targetLang);
@@ -585,98 +394,183 @@ async function routedTranslateBatch(
   const uniqueTexts = Array.from(uniqueMap.keys());
   if (uniqueTexts.length === 0) return { translations: results, detectedLangCode, engine: 'cache' };
 
-  const storeResult = (outList: string[], detected: string) => {
+  const storeResult = (outList: string[], detected: string, engine: string) => {
     uniqueTexts.forEach((orig, uIdx) => {
       const tr = outList[uIdx] || orig;
       cacheSet(`${src}|${tgt}|${style}|${orig}`, {
         translatedText: tr,
         detectedLangCode: detected || src,
         alternatives: [],
+        engine,
       });
       for (const targetIdx of uniqueMap.get(orig) || []) results[targetIdx] = tr;
     });
   };
 
+  let order = Array.isArray(apiConfig?.providerOrder) && apiConfig.providerOrder.length > 0
+    ? apiConfig.providerOrder.filter((p) => DEFAULT_ENGINE_ORDER.includes(p))
+    : [...DEFAULT_ENGINE_ORDER];
+  for (const p of DEFAULT_ENGINE_ORDER) {
+    if (!order.includes(p)) order.push(p);
+  }
+  const preferred = String(apiConfig?.preferredEngine || '').trim();
+  if (preferred && preferred !== 'auto' && DEFAULT_ENGINE_ORDER.includes(preferred)) {
+    order = [preferred, ...order.filter((p) => p !== preferred)];
+  }
+
   const errors: string[] = [];
 
-  // 1. DeepL (tüm kayıtlı anahtarlar sırayla)
-  const deeplKeys = getDeepLKeys();
-  const targetDeepL = mapDeepLLang(targetLang, true) || 'TR';
-  if (DEEPL_SUPPORTED_TARGETS.has(targetDeepL)) {
-    for (let i = 0; i < deeplKeys.length; i++) {
-      const key = deeplKeys[i];
-      const slotId = `deepl:${key.slice(0, 6)}_${key.slice(-4)}`;
-      if (isSlotCoolingDown(slotId)) continue;
+  for (const provider of order) {
+    if (provider === 'deepl') {
+      const deeplKeys = getDeepLKeys(apiConfig);
+      for (let i = 0; i < deeplKeys.length; i++) {
+        const key = deeplKeys[i];
+        const slotId = `deepl:${key.slice(0, 6)}_${key.slice(-4)}`;
+        if (isSlotCoolingDown(slotId)) continue;
+        try {
+          const res = await deeplTranslateBatch(uniqueTexts, targetLang, src, key, style);
+          const eng = deeplKeys.length > 1 ? `deepl-#${i + 1}` : 'deepl';
+          storeResult(res.translations, res.detectedLangCode, eng);
+          return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: eng };
+        } catch (err) {
+          errors.push(`DeepL #${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+          if (!(err instanceof ProviderApiError && err.status === 400)) markSlotCooldown(slotId, err);
+        }
+      }
+    }
+
+    if (provider === 'openai') {
+      const openaiKey = String(apiConfig?.openaiKey || process.env.OPENAI_API_KEY || '').trim();
+      if (openaiKey) {
+        const slotId = `openai:${openaiKey.slice(0, 6)}_${openaiKey.slice(-4)}`;
+        if (!isSlotCoolingDown(slotId)) {
+          try {
+            const baseUrl = String(apiConfig?.openaiBaseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').trim();
+            const model = String(apiConfig?.openaiModel || process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
+            const res = await openaiTranslateBatch(uniqueTexts, targetLang, src, style, openaiKey, baseUrl, model);
+            storeResult(res.translations, res.detectedLangCode, 'openai');
+            return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: `openai (${model})` };
+          } catch (err) {
+            errors.push(`OpenAI: ${err instanceof Error ? err.message : String(err)}`);
+            markSlotCooldown(slotId, err);
+          }
+        }
+      }
+    }
+
+    if (provider === 'gemini') {
+      const gKeys = getGeminiKeys(apiConfig);
+      for (let i = 0; i < gKeys.length; i++) {
+        const key = gKeys[i];
+        const slotId = `gemini:${key.slice(0, 6)}_${key.slice(-4)}`;
+        if (isSlotCoolingDown(slotId)) continue;
+        try {
+          const res = await geminiTranslateBatch(uniqueTexts, targetLang, src, style, key);
+          const eng = gKeys.length > 1 ? `gemini-#${i + 1}` : 'gemini';
+          storeResult(res.translations, res.detectedLangCode, eng);
+          return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: eng };
+        } catch (err) {
+          errors.push(`Gemini #${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
+          markSlotCooldown(slotId, err);
+        }
+      }
+    }
+
+    if (provider === 'azure') {
+      const azureKey = String(apiConfig?.azureKey || process.env.AZURE_TRANSLATOR_KEY || '').trim();
+      if (azureKey) {
+        const slotId = `azure:${azureKey.slice(0, 6)}_${azureKey.slice(-4)}`;
+        if (!isSlotCoolingDown(slotId)) {
+          try {
+            const region = String(apiConfig?.azureRegion || process.env.AZURE_TRANSLATOR_REGION || 'global').trim();
+            const res = await azureTranslateBatch(uniqueTexts, targetLang, src, azureKey, region);
+            storeResult(res.translations, res.detectedLangCode, 'azure');
+            return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: 'azure' };
+          } catch (err) {
+            errors.push(`Azure: ${err instanceof Error ? err.message : String(err)}`);
+            markSlotCooldown(slotId, err);
+          }
+        }
+      }
+    }
+
+    if (provider === 'google_cloud') {
+      const gKey = String(apiConfig?.googleCloudKey || process.env.GOOGLE_TRANSLATE_API_KEY || '').trim();
+      if (gKey) {
+        const slotId = `gcloud:${gKey.slice(0, 6)}_${gKey.slice(-4)}`;
+        if (!isSlotCoolingDown(slotId)) {
+          try {
+            const res = await googleCloudTranslateBatch(uniqueTexts, targetLang, src, gKey);
+            storeResult(res.translations, res.detectedLangCode, 'google_cloud');
+            return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: 'google_cloud' };
+          } catch (err) {
+            errors.push(`Google Cloud: ${err instanceof Error ? err.message : String(err)}`);
+            markSlotCooldown(slotId, err);
+          }
+        }
+      }
+    }
+
+    if (provider === 'google_free') {
+      const slotId = 'google_free:gtx';
+      if (!isSlotCoolingDown(slotId)) {
+        try {
+          const res = await googleFreeTranslateBatch(uniqueTexts, targetLang, src);
+          storeResult(res.translations, res.detectedLangCode, 'google_free');
+          return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: 'google_translate' };
+        } catch (err) {
+          errors.push(`Google Free: ${err instanceof Error ? err.message : String(err)}`);
+          markSlotCooldown(slotId, err);
+        }
+      }
+    }
+
+    if (provider === 'lingva') {
+      const lingvaUrl = String(apiConfig?.lingvaUrl || process.env.LINGVA_URL || 'https://lingva.ml').trim();
+      const slotId = `lingva:${lingvaUrl}`;
+      if (!isSlotCoolingDown(slotId)) {
+        try {
+          const res = await lingvaTranslateBatch(uniqueTexts, targetLang, src, lingvaUrl);
+          storeResult(res.translations, res.detectedLangCode, 'lingva');
+          return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: 'lingva' };
+        } catch (err) {
+          errors.push(`Lingva: ${err instanceof Error ? err.message : String(err)}`);
+          markSlotCooldown(slotId, err);
+        }
+      }
+    }
+
+    if (provider === 'mymemory') {
+      const mymemoryEntries = getMyMemoryEntries(apiConfig);
+      const list = mymemoryEntries.length > 0 ? mymemoryEntries : [''];
+      for (let i = 0; i < list.length; i++) {
+        const cred = list[i];
+        const slotId = cred ? `mymemory:${cred.slice(0, 6)}_${cred.slice(-4)}` : 'mymemory:anon';
+        if (isSlotCoolingDown(slotId)) continue;
+        try {
+          const res = await mymemoryTranslateBatch(uniqueTexts, targetLang, src, cred);
+          const eng = list.length > 1 ? `mymemory-#${i + 1}` : 'mymemory';
+          storeResult(res.translations, res.detectedLangCode, eng);
+          return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: eng };
+        } catch (err) {
+          errors.push(`MyMemory: ${err instanceof Error ? err.message : String(err)}`);
+          markSlotCooldown(slotId, err);
+        }
+      }
+    }
+
+    if (provider === 'libretranslate') {
       try {
-        const res = await deeplTranslateBatch(uniqueTexts, targetLang, src, key);
-        storeResult(res.translations, res.detectedLangCode);
-        return {
-          translations: results,
-          detectedLangCode: res.detectedLangCode || detectedLangCode,
-          engine: deeplKeys.length > 1 ? `deepl-#${i + 1}` : 'deepl',
-        };
+        const res = await libreTranslateBatch(uniqueTexts, targetLang, src, apiConfig);
+        storeResult(res.translations, res.detectedLangCode, 'libretranslate');
+        return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: 'libretranslate' };
       } catch (err) {
-        errors.push(`DeepL #${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
-        markSlotCooldown(slotId, err);
+        errors.push(`LibreTranslate: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }
 
-  // 2. MyMemory (tüm kayıtlı API anahtarı / e-postalar sırayla)
-  const mymemoryEntries = getMyMemoryEntries();
-  for (let i = 0; i < mymemoryEntries.length; i++) {
-    const cred = mymemoryEntries[i];
-    const slotId = `mymemory:${cred.slice(0, 6)}_${cred.slice(-4)}`;
-    if (isSlotCoolingDown(slotId)) continue;
-    try {
-      const res = await mymemoryTranslateBatch(uniqueTexts, targetLang, src, cred);
-      storeResult(res.translations, res.detectedLangCode);
-      return {
-        translations: results,
-        detectedLangCode: res.detectedLangCode || detectedLangCode,
-        engine: mymemoryEntries.length > 1 ? `mymemory-#${i + 1}` : 'mymemory',
-      };
-    } catch (err) {
-      errors.push(`MyMemory #${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
-      markSlotCooldown(slotId, err);
-    }
-  }
-
-  // 3. Gemini (isteğe bağlı yedek)
-  for (let i = 0; i < geminiClients.length; i++) {
-    const entry = geminiClients[i];
-    if (isSlotCoolingDown(entry.keyId)) continue;
-    try {
-      const res = await geminiTranslateBatch(uniqueTexts, targetLang, src, style, entry.client);
-      storeResult(res.translations, res.detectedLangCode);
-      return {
-        translations: results,
-        detectedLangCode: res.detectedLangCode || detectedLangCode,
-        engine: geminiClients.length > 1 ? `gemini-#${i + 1}` : 'gemini',
-      };
-    } catch (err) {
-      errors.push(`Gemini #${i + 1}: ${err instanceof Error ? err.message : String(err)}`);
-      markSlotCooldown(entry.keyId, err);
-    }
-  }
-
-  // 4. LibreTranslate (son yedek)
-  try {
-    const res = await libreTranslateBatch(uniqueTexts, targetLang, src);
-    storeResult(res.translations, res.detectedLangCode);
-    return {
-      translations: results,
-      detectedLangCode: res.detectedLangCode || detectedLangCode,
-      engine: 'libretranslate',
-    };
-  } catch (err) {
-    errors.push(`LibreTranslate: ${err instanceof Error ? err.message : String(err)}`);
-    throw new LibreApiError(502, `Tüm çeviri motorları başarısız oldu: ${errors.join(' | ')}`);
-  }
-}
-
-function getMyMemoryEntries(): string[] {
-  return parseEnvKeyList(process.env.MYMEMORY_API_KEY);
+  throw new LibreApiError(502, `Tüm çeviri motorları başarısız oldu: ${errors.join(' | ')}`);
 }
 
 function isEmailCredential(val: string): boolean {
@@ -789,17 +683,23 @@ async function routedTranslateOne(
   sourceLang = 'auto',
   targetLang = 'tr',
   style = 'dogal',
-  detailed = false
+  detailed = false,
+  apiConfig?: RuntimeApiConfig
 ): Promise<{ translatedText: string; detectedLangCode: string; alternatives: string[]; engine: string }> {
-  if (detailed && getDeepLKeys().length === 0 && geminiClients.length === 0) {
-    const libre = await libreTranslateOne(text, sourceLang, targetLang, 3);
-    return { ...libre, engine: 'libretranslate' };
+  const routed = await routedTranslateBatch([text], targetLang, sourceLang, style, apiConfig);
+  let alternatives: string[] = [];
+  if (detailed) {
+    try {
+      const g = await googleFreeTranslateOne(text, targetLang, sourceLang);
+      alternatives = g.alternatives;
+    } catch {
+      // optional
+    }
   }
-  const routed = await routedTranslateBatch([text], targetLang, sourceLang, style);
   return {
     translatedText: routed.translations[0] || '',
     detectedLangCode: routed.detectedLangCode || sourceLang,
-    alternatives: [],
+    alternatives,
     engine: routed.engine,
   };
 }
@@ -846,13 +746,22 @@ function getImageDimensions(buf: Buffer): { width: number; height: number } {
   return { width: 0, height: 0 };
 }
 
-// Yerel kotasız tesseract.js OCR işçisi (lazy singleton)
-let ocrWorkerPromise: Promise<TesseractWorker> | null = null;
+// Yerel kotasız tesseract.js OCR işçisi (dil bazlı önbellekli)
+const ocrWorkerPromises = new Map<string, Promise<TesseractWorker>>();
 let ocrQueue: Promise<unknown> = Promise.resolve();
 
-function getOcrWorker(): Promise<TesseractWorker> {
-  if (!ocrWorkerPromise) {
-    ocrWorkerPromise = createWorker('eng')
+function sanitizeOcrLang(raw?: string): string {
+  const clean = String(raw || 'eng')
+    .trim()
+    .replace(/[^a-zA-Z_+]/g, '');
+  return clean || 'eng';
+}
+
+function getOcrWorker(ocrLang = 'eng'): Promise<TesseractWorker> {
+  const lang = sanitizeOcrLang(ocrLang);
+  let p = ocrWorkerPromises.get(lang);
+  if (!p) {
+    p = createWorker(lang)
       .then(async (worker) => {
         await worker
           .setParameters({
@@ -863,11 +772,12 @@ function getOcrWorker(): Promise<TesseractWorker> {
         return worker;
       })
       .catch((err) => {
-        ocrWorkerPromise = null;
+        ocrWorkerPromises.delete(lang);
         throw err;
       });
+    ocrWorkerPromises.set(lang, p);
   }
-  return ocrWorkerPromise;
+  return p;
 }
 
 interface RawOcrLine {
@@ -887,9 +797,9 @@ function countOcrLetters(str: string): number {
   return m ? m.length : 0;
 }
 
-async function runLocalOcr(imageBuffer: Buffer, imgW = 0): Promise<{ lines: RawOcrLine[]; fullText: string }> {
+async function runLocalOcr(imageBuffer: Buffer, imgW = 0, ocrLang = 'eng'): Promise<{ lines: RawOcrLine[]; fullText: string }> {
   const job = ocrQueue.then(async () => {
-    const worker = await getOcrWorker();
+    const worker = await getOcrWorker(ocrLang);
     const { data } = await worker.recognize(imageBuffer, {}, { blocks: true, text: true });
     const lines: RawOcrLine[] = [];
 
@@ -1042,8 +952,27 @@ function getRouteError(err: unknown): { status: number; message: string } {
   return { status: 500, message: msg || 'İşlem sırasında beklenmeyen bir sunucu hatası oluştu.' };
 }
 
+function extractRuntimeConfig(req: express.Request): RuntimeApiConfig | undefined {
+  const fromBody = req.body && typeof req.body.apiConfig === 'object' ? req.body.apiConfig : null;
+  const rawHeader = req.headers['x-lingua-config'];
+  let fromHeader: RuntimeApiConfig | null = null;
+  if (typeof rawHeader === 'string' && rawHeader.trim()) {
+    try {
+      fromHeader = JSON.parse(Buffer.from(rawHeader, 'base64').toString('utf8')) as RuntimeApiConfig;
+    } catch {
+      try {
+        fromHeader = JSON.parse(rawHeader) as RuntimeApiConfig;
+      } catch {
+        // ignore invalid header
+      }
+    }
+  }
+  const merged = { ...(fromHeader || {}), ...(fromBody || {}) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 const app = express();
-app.use(express.json({ limit: '18mb' }));
+app.use(express.json({ limit: '32mb' }));
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -1058,21 +987,31 @@ app.get('/api/health', (_req, res) => {
   }
   const deeplKeys = getDeepLKeys();
   const mymemoryKeys = getMyMemoryEntries();
+  const gKeys = getGeminiKeys();
+  const openaiConfigured = Boolean(String(process.env.OPENAI_API_KEY || '').trim());
+  const azureConfigured = Boolean(String(process.env.AZURE_TRANSLATOR_KEY || '').trim());
+  const googleCloudConfigured = Boolean(String(process.env.GOOGLE_TRANSLATE_API_KEY || '').trim());
+
   res.json({
     ok: true,
     engine: 'multi-fallback',
-    chain: ['deepl', 'mymemory', 'libretranslate'],
+    chain: DEFAULT_ENGINE_ORDER,
     deeplKeyCount: deeplKeys.length,
     mymemoryKeyCount: mymemoryKeys.length,
-    geminiKeyCount: geminiClients.length,
-    ocr: 'tesseract.js',
+    geminiKeyCount: gKeys.length,
+    openaiConfigured,
+    azureConfigured,
+    googleCloudConfigured,
+    googleFreeReady: true,
+    lingvaReady: true,
+    ocr: 'tesseract.js+ai-vision',
     libreUrl,
     libreKeyConfigured,
-    geminiFallbackConfigured: geminiClients.length > 0,
+    geminiFallbackConfigured: gKeys.length > 0,
   });
 });
 
-// 1. Metin Çevirisi (LibreTranslate + yerel cümle karşılaştırması)
+// 1. Metin Çevirisi (Çoklu API Zinciri + Cümle Karşılaştırması)
 app.post('/api/gemini/translate', async (req, res) => {
   try {
     const text = sanitizeString(req.body?.text, 12000);
@@ -1080,20 +1019,21 @@ app.post('/api/gemini/translate', async (req, res) => {
     const targetLang = sanitizeString(req.body?.targetLang || 'tr', 16);
     const style = sanitizeString(req.body?.style || 'dogal', 20);
     const detailed = req.body?.detailed !== false;
+    const apiConfig = extractRuntimeConfig(req);
 
     if (!text) {
       res.status(400).json({ error: 'Çevrilecek metin boş olamaz.' });
       return;
     }
 
-    const result = await routedTranslateOne(text, sourceLang, targetLang, style, detailed);
+    const result = await routedTranslateOne(text, sourceLang, targetLang, style, detailed, apiConfig);
     let sentences: Array<{ original: string; translated: string }> = [];
 
     if (detailed) {
       const parts = splitSentences(text);
       if (parts.length > 1) {
         try {
-          const batch = await routedTranslateBatch(parts, targetLang, result.detectedLangCode || sourceLang, style);
+          const batch = await routedTranslateBatch(parts, targetLang, result.detectedLangCode || sourceLang, style, apiConfig);
           sentences = parts.map((orig, i) => ({
             original: orig,
             translated: batch.translations[i] || orig,
@@ -1127,12 +1067,13 @@ app.post('/api/gemini/translate', async (req, res) => {
   }
 });
 
-// 2. Metin Araçları (Özetle/Sadeleştir: LibreTranslate | Dilbilgisi/Deyimler: isteğe bağlı Gemini)
+// 2. Metin Araçları (Özetle/Sadeleştir + Dilbilgisi/Deyimler)
 app.post('/api/gemini/tool', async (req, res) => {
   try {
     const text = sanitizeString(req.body?.text, 12000);
     const tool = sanitizeString(req.body?.tool || 'summarize', 24);
     const targetLang = sanitizeString(req.body?.targetLang || 'tr', 16);
+    const apiConfig = extractRuntimeConfig(req);
 
     if (!text) {
       res.status(400).json({ error: 'Analiz edilecek metin boş olamaz.' });
@@ -1143,7 +1084,7 @@ app.post('/api/gemini/tool', async (req, res) => {
       const parts = splitSentences(text);
       const picked = tool === 'summarize' ? parts.slice(0, Math.min(4, Math.max(2, parts.length))) : parts;
       const sourceText = picked.length > 0 ? picked.join('\n') : text;
-      const tr = await libreTranslateOne(sourceText, 'auto', targetLang, 0);
+      const tr = await routedTranslateOne(sourceText, 'auto', targetLang, 'dogal', false, apiConfig);
       const output =
         tool === 'summarize'
           ? tr.translatedText
@@ -1153,13 +1094,14 @@ app.post('/api/gemini/tool', async (req, res) => {
               .map((line) => `• ${line}`)
               .join('\n')
           : tr.translatedText;
-      res.json({ output, engine: 'libretranslate' });
+      res.json({ output, engine: tr.engine });
       return;
     }
 
-    if (!geminiAi) {
+    const gKeys = getGeminiKeys(apiConfig);
+    if (gKeys.length === 0) {
       res.status(400).json({
-        error: 'Dilbilgisi ve deyim analizi için sunucuda isteğe bağlı GEMINI_API_KEY tanımlı olmalıdır. Standart çeviriler LibreTranslate üzerinden kotasız çalışır.',
+        error: 'Dilbilgisi ve deyim analizi için GEMINI_API_KEY tanımlı olmalıdır.',
       });
       return;
     }
@@ -1169,7 +1111,8 @@ app.post('/api/gemini/tool', async (req, res) => {
       idioms: 'Aşağıdaki metindeki deyimleri, mecazları, kalıplaşmış ifadeleri ve kültürel kullanımları Türkçe olarak açıkla.',
     };
 
-    const interaction = await geminiAi.interactions.create({
+    const client = new GoogleGenAI({ apiKey: gKeys[0], httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+    const interaction = await client.interactions.create({
       model: GEMINI_FALLBACK_MODEL,
       system_instruction: 'Sen LINGUA AI dil uzmanısın. Açık, yapılandırılmış ve doğal Türkçe yanıt ver.',
       input: `${prompts[tool] || prompts.grammar}\n\nMetin:\n"""\n${text}\n"""`,
@@ -1183,11 +1126,15 @@ app.post('/api/gemini/tool', async (req, res) => {
   }
 });
 
-// 3. Gelişmiş Görsel / Ekran Görüntüsü (Yerel tesseract.js OCR + LibreTranslate Toplu Çeviri)
+// 3. Gelişmiş Görsel / Ekran Görüntüsü (AI Vision OCR veya Çok Dilli Tesseract.js + Çoklu Çeviri Motoru)
 app.post('/api/gemini/image-translate', async (req, res) => {
   try {
     const rawDataUrl = String(req.body?.imageDataUrl || '');
     const targetLang = sanitizeString(req.body?.targetLang || 'tr', 16);
+    const style = sanitizeString(req.body?.style || 'dogal', 20);
+    const ocrLang = sanitizeOcrLang(req.body?.ocrLang || 'eng');
+    const useAiVision = Boolean(req.body?.useAiVision);
+    const apiConfig = extractRuntimeConfig(req);
 
     const match = /^data:([^;]+);base64,(.+)$/.exec(rawDataUrl);
     if (!match) {
@@ -1201,9 +1148,29 @@ app.post('/api/gemini/image-translate', async (req, res) => {
       return;
     }
 
+    const gKeys = getGeminiKeys(apiConfig);
+    if (useAiVision && gKeys.length > 0) {
+      try {
+        const vision = await geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, gKeys[0]);
+        if (vision.blocks.length > 0) {
+          res.json({
+            detectedLangCode: vision.detectedLangCode,
+            detectedLangName: getLangNameTr(vision.detectedLangCode),
+            extractedText: vision.extractedText,
+            translatedText: vision.translatedText,
+            blocks: vision.blocks,
+            engine: 'gemini-vision',
+          });
+          return;
+        }
+      } catch {
+        // Vision başarısız olursa yerel Tesseract OCR + çoklu API zincirine düş
+      }
+    }
+
     const imageBuffer = Buffer.from(base64Data, 'base64');
     const dims = getImageDimensions(imageBuffer);
-    const { lines, fullText } = await runLocalOcr(imageBuffer, dims.width);
+    const { lines, fullText } = await runLocalOcr(imageBuffer, dims.width, ocrLang);
 
     if (lines.length === 0 && !fullText) {
       res.json({
@@ -1212,14 +1179,14 @@ app.post('/api/gemini/image-translate', async (req, res) => {
         extractedText: '',
         translatedText: '',
         blocks: [],
-        engine: 'tesseract.js',
+        engine: `tesseract.js(${ocrLang})`,
       });
       return;
     }
 
     const clustered = clusterOcrLines(lines, dims.width, dims.height);
     const originals = clustered.length > 0 ? clustered.map((b) => b.original) : [fullText];
-    const batch = await routedTranslateBatch(originals, targetLang, 'auto', 'dogal');
+    const batch = await routedTranslateBatch(originals, targetLang, 'auto', style, apiConfig);
 
     const blocks = clustered.map((b, i) => ({
       ...b,
@@ -1233,7 +1200,7 @@ app.post('/api/gemini/image-translate', async (req, res) => {
       extractedText: originals.filter(Boolean).join('\n'),
       translatedText: batch.translations.filter(Boolean).join('\n'),
       blocks,
-      engine: `tesseract.js+${batch.engine}`,
+      engine: `tesseract.js(${ocrLang})+${batch.engine}`,
     });
   } catch (err) {
     const info = getRouteError(err);
@@ -1241,20 +1208,22 @@ app.post('/api/gemini/image-translate', async (req, res) => {
   }
 });
 
-// 4. Web Sayfası Toplu Çeviri (DeepL -> Gemini -> LibreTranslate)
+// 4. Web Sayfası Toplu Çeviri
 app.post('/api/gemini/batch-translate', async (req, res) => {
   try {
     const items = Array.isArray(req.body?.items)
-      ? req.body.items.slice(0, 60).map((x: unknown) => sanitizeString(x, 1200))
+      ? req.body.items.slice(0, 80).map((x: unknown) => sanitizeString(x, 1200))
       : [];
     const targetLang = sanitizeString(req.body?.targetLang || 'tr', 16);
+    const style = sanitizeString(req.body?.style || 'dogal', 20);
+    const apiConfig = extractRuntimeConfig(req);
 
     if (items.length === 0) {
       res.status(400).json({ error: 'Çevrilecek metin bloğu bulunamadı.' });
       return;
     }
 
-    const batch = await routedTranslateBatch(items, targetLang, 'auto', 'dogal');
+    const batch = await routedTranslateBatch(items, targetLang, 'auto', style, apiConfig);
     res.json({
       detectedLangName: getLangNameTr(batch.detectedLangCode || 'auto'),
       translations: items.map((orig: string, idx: number) =>
@@ -1268,17 +1237,18 @@ app.post('/api/gemini/batch-translate', async (req, res) => {
   }
 });
 
-// 5. Kelime Sözlüğü (LibreTranslate + alternatif anlamlar)
+// 5. Kelime Sözlüğü (Google Free + Çoklu API Alternatif Anlamlar)
 app.post('/api/gemini/dictionary', async (req, res) => {
   try {
     const word = sanitizeString(req.body?.word, 120);
     const targetLang = sanitizeString(req.body?.targetLang || 'tr', 16);
+    const apiConfig = extractRuntimeConfig(req);
     if (!word) {
       res.status(400).json({ error: 'Sorgulanacak kelime boş olamaz.' });
       return;
     }
 
-    const result = await libreTranslateOne(word, 'auto', targetLang, 5);
+    const result = await routedTranslateOne(word, 'auto', targetLang, 'dogal', true, apiConfig);
     const defs = [result.translatedText, ...result.alternatives]
       .map((s) => s.trim())
       .filter(Boolean)
@@ -1293,8 +1263,54 @@ app.post('/api/gemini/dictionary', async (req, res) => {
       synonyms: result.alternatives.slice(0, 6),
       antonyms: [],
       idioms: [],
-      usageNote: 'LibreTranslate API üzerinden hızlı çeviri ve alternatif anlamlar getirildi.',
-      engine: 'libretranslate',
+      usageNote: `${result.engine} üzerinden hızlı çeviri ve alternatif anlamlar getirildi.`,
+      engine: result.engine,
+    });
+  } catch (err) {
+    const info = getRouteError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 5b. Toplu Çevrilen Fotoğrafları Sunucuda Ayrı Bir Klasöre Kaydetme (Uygulama / Yerel Sunucu Modu)
+app.post('/api/batch/save-folder', (req, res) => {
+  try {
+    const rawFolder = sanitizeString(req.body?.folderName || `toplu-ceviri-${Date.now()}`, 80)
+      .replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u011E\u011F\u0130\u0131\u015E\u015F\u00DC\u00FC\u00D6\u00F6\u00C7\u00E7]/g, '_');
+    const folderName = rawFolder || `toplu-ceviri-${Date.now()}`;
+    const targetDir = path.resolve(EXPORTS_DIR, folderName);
+    if (!targetDir.startsWith(EXPORTS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Geçersiz klasör adı.' });
+      return;
+    }
+
+    const files = Array.isArray(req.body?.files) ? req.body.files : [];
+    if (files.length === 0) {
+      res.status(400).json({ error: 'Kaydedilecek dosya bulunamadı.' });
+      return;
+    }
+
+    fs.mkdirSync(targetDir, { recursive: true });
+    let savedCount = 0;
+
+    for (const item of files.slice(0, 250)) {
+      const safeName = path.basename(String(item?.filename || `gorsel_${savedCount + 1}.png`)).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const dataUrl = String(item?.dataUrl || '');
+      const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+      if (match) {
+        fs.writeFileSync(path.join(targetDir, safeName), Buffer.from(match[2], 'base64'));
+        savedCount++;
+      } else if (typeof item?.textContent === 'string') {
+        fs.writeFileSync(path.join(targetDir, safeName), item.textContent, 'utf8');
+        savedCount++;
+      }
+    }
+
+    res.json({
+      ok: true,
+      savedCount,
+      folderPath: targetDir,
+      folderName,
     });
   } catch (err) {
     const info = getRouteError(err);

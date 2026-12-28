@@ -119,7 +119,7 @@
   async function getRoutingConfig() {
     const data = await browser.storage.local.get(['linguaSettings']);
     const s = (data && data.linguaSettings) || {};
-    const valid = ['deepl', 'mymemory', 'libre'];
+    const valid = ['deepl', 'openai', 'gemini', 'google', 'mymemory', 'libre'];
     const rawOrder = Array.isArray(s.providerOrder) ? s.providerOrder : valid;
     const order = [];
     rawOrder.forEach((p) => {
@@ -133,6 +133,9 @@
       targetLang: s.targetLang || 'tr',
       style: s.style || 'dogal',
       libreUrl: s.libreUrl || (root.LinguaLibre ? root.LinguaLibre.DEFAULT_URL : 'http://127.0.0.1:5000'),
+      openaiKey: s.openaiKey || '',
+      openaiBaseUrl: s.openaiBaseUrl || 'https://api.openai.com/v1',
+      openaiModel: s.openaiModel || 'gpt-4o-mini',
     };
   }
 
@@ -288,6 +291,93 @@ ${normCaps(text)}`;
             if (!(err && err.skipProvider)) {
               await markCooldown(slotId, err);
             }
+          }
+        }
+      }
+
+      if (provider === 'openai' && root.LinguaOpenAI && cfg.openaiKey) {
+        const slotId = `openai:${keyFingerprint(cfg.openaiKey)}`;
+        if (!(await isCoolingDown(slotId))) {
+          try {
+            const res = await root.LinguaOpenAI.translateBatch(uniqueTexts, tgt, src, style, {
+              apiKey: cfg.openaiKey,
+              baseUrl: cfg.openaiBaseUrl,
+              model: cfg.openaiModel,
+            });
+            uniqueTexts.forEach((orig, idx) => {
+              const tr = res.translations[idx] || orig;
+              cacheSet(`${src}|${tgt}|${style}|${orig}`, {
+                translatedText: tr,
+                detectedLangCode: res.detectedLangCode || src,
+                alternatives: [],
+                engine: 'openai',
+              });
+              missingMap.get(orig).forEach((pos) => (output[pos] = tr));
+            });
+            return {
+              translations: output,
+              detectedLangCode: res.detectedLangCode || detectedLangCode,
+              engine: `openai (${cfg.openaiModel})`,
+            };
+          } catch (err) {
+            errors.push(`OpenAI: ${err.message || err}`);
+            await markCooldown(slotId, err);
+          }
+        }
+      }
+
+      if (provider === 'gemini' && root.LinguaGemini) {
+        const gKeys = await root.LinguaGemini.getDecryptedApiKeys();
+        for (let i = 0; i < gKeys.length; i++) {
+          const slotId = `gemini:${keyFingerprint(gKeys[i])}`;
+          if (await isCoolingDown(slotId)) continue;
+          try {
+            const res = await translateBatchWithGemini(uniqueTexts, tgt, src, style, gKeys[i]);
+            uniqueTexts.forEach((orig, idx) => {
+              const tr = res.translations[idx] || orig;
+              cacheSet(`${src}|${tgt}|${style}|${orig}`, {
+                translatedText: tr,
+                detectedLangCode: res.detectedLangCode || src,
+                alternatives: [],
+                engine: 'gemini',
+              });
+              missingMap.get(orig).forEach((pos) => (output[pos] = tr));
+            });
+            return {
+              translations: output,
+              detectedLangCode: res.detectedLangCode || detectedLangCode,
+              engine: `gemini${gKeys.length > 1 ? `-#${i + 1}` : ''}`,
+            };
+          } catch (err) {
+            errors.push(`Gemini #${i + 1}: ${err.message || err}`);
+            await markCooldown(slotId, err);
+          }
+        }
+      }
+
+      if (provider === 'google' && root.LinguaGoogle) {
+        const slotId = 'google:gtx';
+        if (!(await isCoolingDown(slotId))) {
+          try {
+            const res = await root.LinguaGoogle.translateBatch(uniqueTexts, tgt, src);
+            uniqueTexts.forEach((orig, idx) => {
+              const tr = res.translations[idx] || orig;
+              cacheSet(`${src}|${tgt}|${style}|${orig}`, {
+                translatedText: tr,
+                detectedLangCode: res.detectedLangCode || src,
+                alternatives: [],
+                engine: 'google',
+              });
+              missingMap.get(orig).forEach((pos) => (output[pos] = tr));
+            });
+            return {
+              translations: output,
+              detectedLangCode: res.detectedLangCode || detectedLangCode,
+              engine: 'google_translate',
+            };
+          } catch (err) {
+            errors.push(`Google Translate: ${err.message || err}`);
+            await markCooldown(slotId, err);
           }
         }
       }

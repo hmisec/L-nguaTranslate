@@ -10,6 +10,7 @@ export type SectionId =
   | 'anasayfa'
   | 'metin'
   | 'gorsel'
+  | 'toplu-gorsel'
   | 'ekran'
   | 'sayfa'
   | 'pdf'
@@ -21,7 +22,7 @@ export type SectionId =
 export interface HistoryItem {
   id: string;
   createdAt: string;
-  type: 'text' | 'image' | 'screenshot' | 'webpage' | 'pdf';
+  type: 'text' | 'image' | 'batch_image' | 'screenshot' | 'webpage' | 'pdf';
   sourceText: string;
   translation: string;
   sourceLang: string;
@@ -39,6 +40,76 @@ export interface ImageBlock {
   textColor?: string;
   isBubble?: boolean;
 }
+
+export interface RuntimeApiConfig {
+  preferredEngine?: string;
+  providerOrder?: string[];
+  deeplKeys?: string[];
+  openaiKey?: string;
+  openaiBaseUrl?: string;
+  openaiModel?: string;
+  geminiKeys?: string[];
+  azureKey?: string;
+  azureRegion?: string;
+  googleCloudKey?: string;
+  mymemoryKeys?: string[];
+  libreUrl?: string;
+  libreKey?: string;
+  lingvaUrl?: string;
+}
+
+export const API_CONFIG_STORAGE_KEY = 'lingua_ai_api_config_v1';
+
+export function loadApiConfig(): RuntimeApiConfig {
+  try {
+    const raw = localStorage.getItem(API_CONFIG_STORAGE_KEY);
+    if (raw) return JSON.parse(raw) as RuntimeApiConfig;
+  } catch {
+    // ignore
+  }
+  return { preferredEngine: 'auto' };
+}
+
+export function saveApiConfig(cfg: RuntimeApiConfig): void {
+  try {
+    localStorage.setItem(API_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore
+  }
+}
+
+export function getApiConfigHeaders(): Record<string, string> {
+  const cfg = loadApiConfig();
+  const hasAny = Object.values(cfg).some((v) =>
+    Array.isArray(v) ? v.length > 0 : Boolean(v && v !== 'auto')
+  );
+  if (!hasAny) return {};
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify(cfg));
+    let bin = '';
+    bytes.forEach((b) => {
+      bin += String.fromCharCode(b);
+    });
+    return { 'x-lingua-config': btoa(bin) };
+  } catch {
+    return {};
+  }
+}
+
+export const OCR_LANGUAGES: Array<{ code: string; name: string }> = [
+  { code: 'eng', name: 'İngilizce (ENG)' },
+  { code: 'eng+tur', name: 'İngilizce + Türkçe' },
+  { code: 'tur', name: 'Türkçe (TUR)' },
+  { code: 'jpn', name: 'Japonca / Manga (JPN)' },
+  { code: 'kor', name: 'Korece / Webtoon (KOR)' },
+  { code: 'chi_sim', name: 'Çince Basitleştirilmiş (CHI)' },
+  { code: 'deu', name: 'Almanca (DEU)' },
+  { code: 'fra', name: 'Fransızca (FRA)' },
+  { code: 'spa', name: 'İspanyolca (SPA)' },
+  { code: 'ita', name: 'İtalyanca (ITA)' },
+  { code: 'rus', name: 'Rusça (RUS)' },
+  { code: 'ara', name: 'Arapça (ARA)' },
+];
 
 export interface AppSettings {
   theme: 'dark' | 'light';
@@ -574,3 +645,45 @@ export async function urlToDataUrl(url: string): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+
+export function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error(`${file.name} okunamadı.`));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function renderTranslatedImageToBlob(
+  originalDataUrl: string,
+  blocks: ImageBlock[],
+  format: 'png' | 'jpeg' = 'png',
+  quality = 0.94
+): Promise<{ blob: Blob; dataUrl: string; width: number; height: number }> {
+  const img = new Image();
+  img.src = originalDataUrl;
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Görsel yüklenemedi.'));
+  });
+
+  const canvas = document.createElement('canvas');
+  drawTranslatedOverlay(img, blocks, canvas);
+  const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const dataUrl = canvas.toDataURL(mime, quality);
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Görsel dosyası oluşturulamadı.'))),
+      mime,
+      quality
+    );
+  });
+  return {
+    blob,
+    dataUrl,
+    width: canvas.width,
+    height: canvas.height,
+  };
+}
+

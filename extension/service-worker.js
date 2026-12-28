@@ -7,6 +7,8 @@ importScripts(
   'libre-service.js',
   'deepl-service.js',
   'mymemory-service.js',
+  'google-service.js',
+  'openai-service.js',
   'gemini-service.js',
   'router-service.js',
   'ocr-service.js',

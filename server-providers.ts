@@ -1,0 +1,698 @@
+import { GoogleGenAI } from '@google/genai';
+
+export interface RuntimeApiConfig {
+  deeplKeys?: string[];
+  openaiKey?: string;
+  openaiBaseUrl?: string;
+  openaiModel?: string;
+  geminiKeys?: string[];
+  azureKey?: string;
+  azureRegion?: string;
+  googleCloudKey?: string;
+  mymemoryKeys?: string[];
+  libreUrl?: string;
+  libreKey?: string;
+  lingvaUrl?: string;
+  preferredEngine?: string;
+  providerOrder?: string[];
+}
+
+export class ProviderApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const LANG_NAMES_TR: Record<string, string> = {
+  auto: 'Otomatik',
+  tr: 'Türkçe',
+  en: 'İngilizce',
+  de: 'Almanca',
+  fr: 'Fransızca',
+  es: 'İspanyolca',
+  it: 'İtalyanca',
+  pt: 'Portekizce',
+  ru: 'Rusça',
+  ja: 'Japonca',
+  ko: 'Korece',
+  zh: 'Çince',
+  zt: 'Çince (Geleneksel)',
+  'zh-TW': 'Çince (Geleneksel)',
+  ar: 'Arapça',
+  fa: 'Farsça',
+  hi: 'Hintçe',
+  nl: 'Felemenkçe',
+  pl: 'Lehçe',
+  sv: 'İsveççe',
+  no: 'Norveççe',
+  da: 'Danca',
+  fi: 'Fince',
+  el: 'Yunanca',
+  cs: 'Çekçe',
+  sk: 'Slovakça',
+  hu: 'Macarca',
+  ro: 'Rumence',
+  bg: 'Bulgarca',
+  uk: 'Ukraynaca',
+  he: 'İbranice',
+  id: 'Endonezce',
+  ms: 'Malayca',
+  th: 'Tayca',
+  vi: 'Vietnamca',
+  az: 'Azerbaycanca',
+  ca: 'Katalanca',
+  sq: 'Arnavutça',
+  eo: 'Esperanto',
+  et: 'Estonca',
+  ga: 'İrlandaca',
+  lv: 'Letonca',
+  lt: 'Litvanca',
+  sl: 'Slovence',
+  tl: 'Tagalogca',
+  ur: 'Urduca',
+  bn: 'Bengalce',
+};
+
+export function getLangNameTr(code: string): string {
+  const norm = String(code || 'auto').trim();
+  return LANG_NAMES_TR[norm] || LANG_NAMES_TR[norm.toLowerCase()] || norm.toUpperCase();
+}
+
+export function normalizeLangCode(code: string): string {
+  const c = String(code || 'auto').trim();
+  if (!c || c === 'auto') return 'auto';
+  if (c === 'zh-TW' || c === 'zh-Hant') return 'zt';
+  if (c === 'zh-CN' || c === 'zh-Hans') return 'zh';
+  return c.split('-')[0].toLowerCase();
+}
+
+export function parseKeyList(raw: string | string[] | undefined): string[] {
+  const arr = Array.isArray(raw) ? raw : String(raw || '').split(/[\r\n,;]+/);
+  const seen = new Set<string>();
+  return arr
+    .map((s) => String(s || '').trim())
+    .filter((s) => {
+      if (!s || seen.has(s)) return false;
+      seen.add(s);
+      return true;
+    });
+}
+
+export function normalizeAllCapsForTranslation(text: string): string {
+  const s = String(text || '').trim();
+  const letters = s.match(/[A-Za-z\u00C0-\u024F\u0400-\u04FF]/g);
+  if (!letters || letters.length < 4) return s;
+  const upperCount = letters.filter((ch) => ch === ch.toUpperCase() && ch !== ch.toLowerCase()).length;
+  if (upperCount / letters.length < 0.85) return s;
+  const lower = s.toLowerCase();
+  return lower.replace(
+    /(^|[.!?]\s+)([a-z\u00e0-\u024f\u0430-\u044f])/g,
+    (_, pre: string, ch: string) => pre + ch.toUpperCase()
+  );
+}
+
+export function polishTranslatedText(text: string, targetLang: string): string {
+  let s = String(text || '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,!?;:…])/g, '$1')
+    .replace(/\.{3,}/g, '…')
+    .replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, '$1 $2')
+    .trim();
+  if (!s) return s;
+  const isTr = String(targetLang || '').toLowerCase().startsWith('tr');
+  const up = (ch: string) => (isTr ? ch.toLocaleUpperCase('tr-TR') : ch.toUpperCase());
+  s = s.replace(/(^|[.!?…]\s+)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu, (_, pre: string, ch: string) => pre + up(ch));
+  return s;
+}
+
+const MAX_TEXT_CACHE = 1500;
+const textCache = new Map<string, { translatedText: string; detectedLangCode: string; alternatives: string[]; engine?: string }>();
+
+export function cacheGet(key: string) {
+  const val = textCache.get(key);
+  if (!val) return null;
+  textCache.delete(key);
+  textCache.set(key, val);
+  return val;
+}
+
+export function cacheSet(
+  key: string,
+  value: { translatedText: string; detectedLangCode: string; alternatives: string[]; engine?: string }
+) {
+  if (textCache.size >= MAX_TEXT_CACHE) {
+    const oldest = textCache.keys().next().value;
+    if (oldest) textCache.delete(oldest);
+  }
+  textCache.set(key, value);
+}
+
+export const providerCooldowns = new Map<string, { until: number; reason: string }>();
+
+export function isSlotCoolingDown(slotId: string): boolean {
+  const rec = providerCooldowns.get(slotId);
+  if (!rec) return false;
+  if (Date.now() >= rec.until) {
+    providerCooldowns.delete(slotId);
+    return false;
+  }
+  return true;
+}
+
+export function markSlotCooldown(slotId: string, err: unknown): void {
+  const status = Number((err as { status?: number })?.status || 0);
+  const msg = String((err as Error)?.message || err || '');
+  let durationMs = 45 * 1000;
+  let reason = 'Geçici hata';
+  if (status === 456 || /456|quota/i.test(msg)) {
+    durationMs = 6 * 60 * 60 * 1000;
+    reason = 'Aylık kota doldu (456)';
+  } else if (status === 401 || status === 403 || /401|403|api key|unauthorized/i.test(msg)) {
+    durationMs = 30 * 60 * 1000;
+    reason = 'Anahtar hatası (401/403)';
+  } else if (status === 429 || /429|resource_exhausted|rate/i.test(msg)) {
+    durationMs = /day|daily/i.test(msg) ? 20 * 60 * 1000 : 90 * 1000;
+    reason = 'Kota/hız sınırı (429)';
+  }
+  providerCooldowns.set(slotId, { until: Date.now() + durationMs, reason });
+}
+
+const TIMEOUT_MS = 22000;
+
+// --- 1. DeepL ---
+const DEEPL_SUPPORTED_TARGETS = new Set([
+  'AR', 'BG', 'CS', 'DA', 'DE', 'EL', 'EN', 'EN-GB', 'EN-US', 'ES', 'ET',
+  'FI', 'FR', 'HU', 'ID', 'IT', 'JA', 'KO', 'LT', 'LV', 'NB', 'NL', 'PL',
+  'PT', 'PT-BR', 'PT-PT', 'RO', 'RU', 'SK', 'SL', 'SV', 'TR', 'UK',
+  'ZH', 'ZH-HANS', 'ZH-HANT',
+]);
+
+function mapDeepLLang(code: string, isTarget: boolean): string | null {
+  const c = String(code || '').trim().toLowerCase();
+  if (!c || c === 'auto') return isTarget ? 'TR' : null;
+  if (c === 'zh-tw' || c === 'zh-hant' || c === 'zt') return isTarget ? 'ZH-HANT' : 'ZH';
+  if (c === 'zh-cn' || c === 'zh-hans' || c === 'zh') return isTarget ? 'ZH-HANS' : 'ZH';
+  if (c === 'en') return isTarget ? 'EN-US' : 'EN';
+  if (c === 'pt') return isTarget ? 'PT-PT' : 'PT';
+  if (c === 'no' || c === 'nb' || c === 'nn') return 'NB';
+  return c.split('-')[0].toUpperCase();
+}
+
+export async function deeplTranslateBatch(
+  items: string[],
+  targetLang: string,
+  sourceLang: string,
+  apiKey: string,
+  style = 'dogal'
+): Promise<{ translations: string[]; detectedLangCode: string }> {
+  const targetCode = mapDeepLLang(targetLang, true) || 'TR';
+  if (!DEEPL_SUPPORTED_TARGETS.has(targetCode)) {
+    throw new ProviderApiError(400, `DeepL hedef dili desteklemiyor: ${targetLang}`);
+  }
+  const baseUrl = apiKey.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com';
+  const payload: Record<string, unknown> = {
+    text: items.map(normalizeAllCapsForTranslation),
+    target_lang: targetCode,
+  };
+  const srcCode = mapDeepLLang(sourceLang, false);
+  if (srcCode && DEEPL_SUPPORTED_TARGETS.has(srcCode)) {
+    payload.source_lang = srcCode;
+  }
+  if (style === 'resmi') payload.formality = 'prefer_more';
+  else if (style === 'gunluk') payload.formality = 'prefer_less';
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${baseUrl}/v2/translate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `DeepL-Auth-Key ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      throw new ProviderApiError(res.status, `DeepL hatası (${res.status}): ${raw.slice(0, 180)}`);
+    }
+    const data = JSON.parse(raw) as {
+      translations?: Array<{ text?: string; detected_source_language?: string }>;
+    };
+    const arr = Array.isArray(data.translations) ? data.translations : [];
+    return {
+      translations: items.map((orig, idx) => polishTranslatedText(String(arr[idx]?.text ?? orig), targetLang)),
+      detectedLangCode: String(arr[0]?.detected_source_language || sourceLang || 'auto').toLowerCase(),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// --- 2. OpenAI / OpenAI-Compatible (GPT-4o-mini / Groq / OpenRouter) ---
+export async function openaiTranslateBatch(
+  items: string[],
+  targetLang: string,
+  sourceLang: string,
+  style: string,
+  apiKey: string,
+  baseUrl = 'https://api.openai.com/v1',
+  model = 'gpt-4o-mini'
+): Promise<{ translations: string[]; detectedLangCode: string }> {
+  const tgtLabel = getLangNameTr(targetLang);
+  const srcLabel = sourceLang && sourceLang !== 'auto' ? getLangNameTr(sourceLang) : 'otomatik algılanan dil';
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+
+  const prompt = `Aşağıdaki JSON dizisindeki her metni ${srcLabel} dilinden ${tgtLabel} diline çevir (üslup: ${style || 'doğal'}).
+Çizgi roman, tabela, menü ve diyalog ifadelerini bağlamına ve deyimlerine uygun, akıcı şekilde çevir; açıklama ekleme.
+Yalnızca şu JSON formatında yanıt ver:
+{"detectedLangCode":"en","translations":["çeviri 1"]}
+
+Girdi (${items.length} öğe):
+${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${cleanBase}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: 'Profesyonel çevirmensin. Yalnızca geçerli JSON döndür.' },
+          { role: 'user', content: prompt },
+        ],
+      }),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      throw new ProviderApiError(res.status, `OpenAI/LLM hatası (${res.status}): ${raw.slice(0, 180)}`);
+    }
+    const json = JSON.parse(raw) as { choices?: Array<{ message?: { content?: string } }> };
+    const content = String(json.choices?.[0]?.message?.content || '')
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsed = JSON.parse(content) as { detectedLangCode?: string; translations?: string[] };
+    if (!Array.isArray(parsed.translations) || parsed.translations.length !== items.length) {
+      throw new Error('OpenAI toplu çeviri dizi uzunluğu eşleşmedi.');
+    }
+    return {
+      detectedLangCode: String(parsed.detectedLangCode || sourceLang || 'auto').toLowerCase(),
+      translations: parsed.translations.map((t) => polishTranslatedText(String(t || ''), targetLang)),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// --- 3. Google Gemini (Text + Vision OCR) ---
+const GEMINI_TEXT_MODEL = 'gemini-2.5-flash';
+const GEMINI_FALLBACK_MODEL = 'gemini-helium';
+
+export async function geminiTranslateBatch(
+  items: string[],
+  targetLang: string,
+  sourceLang: string,
+  style: string,
+  apiKey: string
+): Promise<{ translations: string[]; detectedLangCode: string }> {
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+  const tgtLabel = getLangNameTr(targetLang);
+  const srcLabel = sourceLang && sourceLang !== 'auto' ? getLangNameTr(sourceLang) : 'otomatik algılanan dil';
+  const prompt = `Aşağıdaki JSON dizisindeki her metni ${srcLabel} dilinden ${tgtLabel} diline çevir (üslup: ${style || 'doğal'}).
+Çizgi roman/diyalog ifadelerini doğal ve deyimlerine uygun çevir; açıklama ekleme.
+Sadece şu JSON formatında yanıt ver:
+{"detectedLangCode":"en","translations":["çeviri 1"]}
+
+Girdi:
+${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
+
+  let raw = '';
+  try {
+    const resp = await client.models.generateContent({
+      model: GEMINI_TEXT_MODEL,
+      contents: prompt,
+      config: {
+        systemInstruction: 'Profesyonel çevirmensin. Yalnızca geçerli JSON döndür.',
+        responseMimeType: 'application/json',
+        temperature: 0.2,
+      },
+    });
+    raw = String(resp.text || '');
+  } catch {
+    const interaction = await client.interactions.create({
+      model: GEMINI_FALLBACK_MODEL,
+      system_instruction: 'Profesyonel çevirmensin. Yalnızca geçerli JSON döndür.',
+      input: prompt,
+      store: false,
+    });
+    raw = String(interaction.output_text || '');
+  }
+
+  const clean = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const parsed = JSON.parse(clean) as { detectedLangCode?: string; translations?: string[] };
+  if (!Array.isArray(parsed.translations) || parsed.translations.length !== items.length) {
+    throw new Error('Gemini toplu çeviri dizi uzunluğu eşleşmedi.');
+  }
+  return {
+    detectedLangCode: String(parsed.detectedLangCode || sourceLang || 'auto').toLowerCase(),
+    translations: parsed.translations.map((t) => polishTranslatedText(String(t || ''), targetLang)),
+  };
+}
+
+export interface VisionBlock {
+  original: string;
+  translated: string;
+  box: [number, number, number, number];
+  bgColor: string;
+  textColor: string;
+  isBubble: boolean;
+}
+
+export async function geminiVisionOcrTranslate(
+  base64Data: string,
+  mimeType: string,
+  targetLang: string,
+  style: string,
+  apiKey: string
+): Promise<{
+  detectedLangCode: string;
+  blocks: VisionBlock[];
+  extractedText: string;
+  translatedText: string;
+}> {
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+  const tgtLabel = getLangNameTr(targetLang);
+  const prompt = `Bu görseldeki tüm metin bloklarını, konuşma balonlarını, tabelaları veya etiketleri tespit et ve ${tgtLabel} diline (üslup: ${style || 'doğal'}) çevir.
+Her metin bölgesi için 0-1000 ölçeğinde [ymin, xmin, ymax, xmax] koordinatlarını, arka plan rengini (#hex), yazı rengini (#hex) ve konuşma balonu olup olmadığını (isBubble) döndür.
+Yalnızca şu JSON formatında yanıt ver:
+{
+  "detectedLangCode": "en",
+  "blocks": [
+    {
+      "original": "orijinal metin",
+      "translated": "çevrilmiş metin",
+      "box": [100, 120, 220, 480],
+      "bgColor": "#ffffff",
+      "textColor": "#111827",
+      "isBubble": true
+    }
+  ]
+}`;
+
+  const resp = await client.models.generateContent({
+    model: GEMINI_TEXT_MODEL,
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { inlineData: { data: base64Data, mimeType } },
+          { text: prompt },
+        ],
+      },
+    ],
+    config: {
+      responseMimeType: 'application/json',
+      temperature: 0.15,
+    },
+  });
+
+  const clean = String(resp.text || '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const parsed = JSON.parse(clean) as {
+    detectedLangCode?: string;
+    blocks?: Array<{
+      original?: string;
+      translated?: string;
+      box?: number[];
+      bgColor?: string;
+      textColor?: string;
+      isBubble?: boolean;
+    }>;
+  };
+
+  const blocks: VisionBlock[] = (Array.isArray(parsed.blocks) ? parsed.blocks : [])
+    .filter((b) => Array.isArray(b.box) && b.box.length === 4 && (b.original || b.translated))
+    .map((b) => ({
+      original: String(b.original || '').trim(),
+      translated: polishTranslatedText(String(b.translated || b.original || ''), targetLang),
+      box: [
+        Math.max(0, Math.min(1000, Math.round(Number(b.box![0])))),
+        Math.max(0, Math.min(1000, Math.round(Number(b.box![1])))),
+        Math.max(0, Math.min(1000, Math.round(Number(b.box![2])))),
+        Math.max(0, Math.min(1000, Math.round(Number(b.box![3])))),
+      ],
+      bgColor: /^#[0-9a-fA-F]{6}$/.test(String(b.bgColor || '')) ? String(b.bgColor) : '#ffffff',
+      textColor: /^#[0-9a-fA-F]{6}$/.test(String(b.textColor || '')) ? String(b.textColor) : '#111827',
+      isBubble: Boolean(b.isBubble),
+    }));
+
+  return {
+    detectedLangCode: String(parsed.detectedLangCode || 'auto').toLowerCase(),
+    blocks,
+    extractedText: blocks.map((b) => b.original).filter(Boolean).join('\n'),
+    translatedText: blocks.map((b) => b.translated).filter(Boolean).join('\n'),
+  };
+}
+
+// --- 4. Microsoft Azure Translator ---
+export async function azureTranslateBatch(
+  items: string[],
+  targetLang: string,
+  sourceLang: string,
+  apiKey: string,
+  region = 'global'
+): Promise<{ translations: string[]; detectedLangCode: string }> {
+  const tgt = targetLang === 'zt' || targetLang === 'zh-TW' ? 'zh-Hant' : targetLang === 'zh' ? 'zh-Hans' : normalizeLangCode(targetLang);
+  const src = sourceLang && sourceLang !== 'auto' ? normalizeLangCode(sourceLang) : '';
+  const url = new URL('https://api.cognitive.microsofttranslator.com/translate');
+  url.searchParams.set('api-version', '3.0');
+  url.searchParams.set('to', tgt);
+  if (src) url.searchParams.set('from', src);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const headers: Record<string, string> = {
+      'Ocp-Apim-Subscription-Key': apiKey,
+      'Content-Type': 'application/json',
+    };
+    if (region && region !== 'global') {
+      headers['Ocp-Apim-Subscription-Region'] = region;
+    }
+    const res = await fetch(url.toString(), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(items.map((t) => ({ Text: normalizeAllCapsForTranslation(t) }))),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      throw new ProviderApiError(res.status, `Azure Translator hatası (${res.status}): ${raw.slice(0, 180)}`);
+    }
+    const data = JSON.parse(raw) as Array<{
+      detectedLanguage?: { language?: string };
+      translations?: Array<{ text?: string }>;
+    }>;
+    const detectedLangCode = String(data[0]?.detectedLanguage?.language || sourceLang || 'auto').toLowerCase();
+    const translations = items.map((orig, idx) =>
+      polishTranslatedText(String(data[idx]?.translations?.[0]?.text ?? orig), targetLang)
+    );
+    return { translations, detectedLangCode };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// --- 5. Google Cloud Translation API v2 ---
+export async function googleCloudTranslateBatch(
+  items: string[],
+  targetLang: string,
+  sourceLang: string,
+  apiKey: string
+): Promise<{ translations: string[]; detectedLangCode: string }> {
+  const tgt = targetLang === 'zt' ? 'zh-TW' : targetLang;
+  const body: Record<string, unknown> = {
+    q: items.map(normalizeAllCapsForTranslation),
+    target: tgt,
+    format: 'text',
+  };
+  if (sourceLang && sourceLang !== 'auto') {
+    body.source = sourceLang;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`https://translation.googleapis.com/language/translate/v2?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      throw new ProviderApiError(res.status, `Google Cloud Translate hatası (${res.status}): ${raw.slice(0, 180)}`);
+    }
+    const json = JSON.parse(raw) as {
+      data?: { translations?: Array<{ translatedText?: string; detectedSourceLanguage?: string }> };
+    };
+    const arr = json.data?.translations || [];
+    const detectedLangCode = String(arr[0]?.detectedSourceLanguage || sourceLang || 'auto').toLowerCase();
+    const translations = items.map((orig, idx) =>
+      polishTranslatedText(String(arr[idx]?.translatedText ?? orig), targetLang)
+    );
+    return { translations, detectedLangCode };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// --- 6. Google Translate Free (GTX Endpoint — Sıfır API Anahtarı) ---
+function mapGoogleFreeLang(code: string): string {
+  const c = String(code || 'auto').trim();
+  if (!c || c === 'auto') return 'auto';
+  if (c === 'zt' || c === 'zh-TW' || c === 'zh-Hant') return 'zh-TW';
+  if (c === 'zh' || c === 'zh-CN' || c === 'zh-Hans') return 'zh-CN';
+  return c.split('-')[0].toLowerCase();
+}
+
+export async function googleFreeTranslateOne(
+  text: string,
+  targetLang: string,
+  sourceLang = 'auto'
+): Promise<{ translatedText: string; detectedLangCode: string; alternatives: string[] }> {
+  const sl = mapGoogleFreeLang(sourceLang);
+  const tl = mapGoogleFreeLang(targetLang);
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&dt=at&q=${encodeURIComponent(normalizeAllCapsForTranslation(text))}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 14000);
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new ProviderApiError(res.status, `Google Translate GTX hatası (${res.status})`);
+    }
+    const data = (await res.json()) as unknown[];
+    const segments = Array.isArray(data[0]) ? (data[0] as Array<[string, ...unknown[]]>) : [];
+    const translated = segments.map((seg) => String(seg[0] || '')).join('');
+    const detected = typeof data[2] === 'string' ? data[2].toLowerCase() : sl;
+    const altList: string[] = [];
+    if (Array.isArray(data[5])) {
+      for (const entry of data[5] as unknown[]) {
+        if (Array.isArray(entry) && Array.isArray(entry[2])) {
+          for (const candidate of entry[2] as Array<[string, ...unknown[]]>) {
+            if (candidate && candidate[0]) altList.push(String(candidate[0]));
+          }
+        }
+      }
+    }
+    return {
+      translatedText: polishTranslatedText(translated || text, targetLang),
+      detectedLangCode: detected || 'auto',
+      alternatives: Array.from(new Set(altList)).slice(0, 5),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function googleFreeTranslateBatch(
+  items: string[],
+  targetLang: string,
+  sourceLang = 'auto'
+): Promise<{ translations: string[]; detectedLangCode: string }> {
+  const results = new Array<string>(items.length).fill('');
+  let detectedLangCode = sourceLang === 'auto' ? 'auto' : sourceLang;
+  const concurrency = 4;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      const orig = items[idx];
+      if (!orig.trim()) {
+        results[idx] = '';
+        continue;
+      }
+      const res = await googleFreeTranslateOne(orig, targetLang, sourceLang);
+      results[idx] = res.translatedText;
+      if (detectedLangCode === 'auto' && res.detectedLangCode && res.detectedLangCode !== 'auto') {
+        detectedLangCode = res.detectedLangCode;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return { translations: results, detectedLangCode };
+}
+
+// --- 7. Lingva Translate (Open-Source Google Translate Proxy) ---
+export async function lingvaTranslateBatch(
+  items: string[],
+  targetLang: string,
+  sourceLang = 'auto',
+  baseUrl = 'https://lingva.ml'
+): Promise<{ translations: string[]; detectedLangCode: string }> {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const sl = mapGoogleFreeLang(sourceLang);
+  const tl = mapGoogleFreeLang(targetLang);
+  const results = new Array<string>(items.length).fill('');
+  let detectedLangCode = sourceLang === 'auto' ? 'auto' : sourceLang;
+  const concurrency = 3;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      const orig = items[idx];
+      if (!orig.trim()) {
+        results[idx] = '';
+        continue;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      try {
+        const res = await fetch(
+          `${cleanBase}/api/v1/${encodeURIComponent(sl)}/${encodeURIComponent(tl)}/${encodeURIComponent(normalizeAllCapsForTranslation(orig))}`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) throw new ProviderApiError(res.status, `Lingva hatası (${res.status})`);
+        const data = (await res.json()) as { translation?: string; info?: { detectedSource?: string } };
+        results[idx] = polishTranslatedText(String(data.translation || orig), targetLang);
+        if (detectedLangCode === 'auto' && data.info?.detectedSource) {
+          detectedLangCode = String(data.info.detectedSource).toLowerCase();
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return { translations: results, detectedLangCode };
+}

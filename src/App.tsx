@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  AppWindow,
   BookOpen,
   Crop,
   Download,
@@ -8,6 +9,7 @@ import {
   History,
   Home,
   Image as ImageIcon,
+  Images,
   Languages,
   Menu,
   Moon,
@@ -25,6 +27,7 @@ import {
 import { OverviewSection } from './components/OverviewSection';
 import { TextTranslatorSection } from './components/TextTranslatorSection';
 import { ImageTranslatorSection } from './components/ImageTranslatorSection';
+import { BatchImageTranslatorSection } from './components/BatchImageTranslatorSection';
 import { ScreenshotTranslatorSection } from './components/ScreenshotTranslatorSection';
 import { WebpageTranslatorSection } from './components/WebpageTranslatorSection';
 import { PdfTranslatorSection } from './components/PdfTranslatorSection';
@@ -39,6 +42,7 @@ const NAV_ITEMS: Array<{ id: SectionId; label: string; icon: typeof Home }> = [
   { id: 'anasayfa', label: 'Ana Sayfa', icon: Home },
   { id: 'metin', label: 'Metin Çevirisi', icon: Languages },
   { id: 'gorsel', label: 'Görsel Çevirisi', icon: ImageIcon },
+  { id: 'toplu-gorsel', label: 'Toplu Fotoğraf (100+)', icon: Images },
   { id: 'ekran', label: 'Ekran Görüntüsü', icon: Crop },
   { id: 'sayfa', label: 'Web Sayfası', icon: Globe },
   { id: 'pdf', label: 'PDF Çevirisi', icon: FileText },
@@ -48,10 +52,17 @@ const NAV_ITEMS: Array<{ id: SectionId; label: string; icon: typeof Home }> = [
   { id: 'ayarlar', label: 'Ayarlar', icon: Settings },
 ];
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 export default function App() {
   const [section, setSection] = useState<SectionId>('anasayfa');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [pendingSampleSrc, setPendingSampleSrc] = useState<string | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     try {
@@ -89,6 +100,30 @@ export default function App() {
       // ignore
     }
   }, [history]);
+
+  useEffect(() => {
+    const standalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    setIsStandalone(standalone);
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  async function handleInstallApp() {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') setInstallPrompt(null);
+      return;
+    }
+    alert('Tarayıcınızın adres çubuğundaki "Yükle" (veya Menü > Uygulamayı Yükle) simgesine tıklayarak LINGUA AI’yı masaüstü uygulaması olarak kurabilirsiniz.');
+  }
 
   function updateSettings(patch: Partial<AppSettings>) {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -168,6 +203,16 @@ export default function App() {
         </nav>
 
         <div className="border-t border-slate-200 dark:border-slate-800/80 p-3 space-y-2">
+          {!isStandalone && (
+            <button
+              type="button"
+              onClick={handleInstallApp}
+              className="flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap cursor-pointer"
+            >
+              <AppWindow className="h-3.5 w-3.5" />
+              Uygulamayı Yükle (PWA)
+            </button>
+          )}
           <a
             href="/api/extension/download?target=firefox"
             download="lingua-ai-firefox.zip"
@@ -282,6 +327,13 @@ export default function App() {
               defaultStyle={settings.style}
               initialImageSrc={pendingSampleSrc}
               onClearInitialImage={() => setPendingSampleSrc(null)}
+              onAddHistory={addHistory}
+            />
+          )}
+          {section === 'toplu-gorsel' && (
+            <BatchImageTranslatorSection
+              defaultTargetLang={settings.targetLang}
+              defaultStyle={settings.style}
               onAddHistory={addHistory}
             />
           )}

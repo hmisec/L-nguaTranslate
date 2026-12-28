@@ -13,6 +13,7 @@ interface HistorySectionProps {
 const TYPE_LABELS: Record<HistoryItem['type'], string> = {
   text: 'Metin',
   image: 'Görsel',
+  batch_image: 'Toplu Görsel',
   screenshot: 'Ekran Görüntüsü',
   webpage: 'Web Sayfası',
   pdf: 'PDF',
