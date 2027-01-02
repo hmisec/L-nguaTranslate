@@ -13,6 +13,7 @@ importScripts(
   'router-service.js',
   'ocr-service.js',
   'translation.js',
+  'bubble-engine.js',
   'image-translation.js',
   'background.js'
 );

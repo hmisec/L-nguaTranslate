@@ -450,8 +450,70 @@
     return resp.result;
   }
 
+  async function recognizeBubbleCrop(cropDataUrl, ocrLang) {
+    const lang = sanitizeOcrLang(ocrLang);
+    if (typeof Worker === 'function' && root.Tesseract) {
+      const job = ocrQueue.then(async () => {
+        const worker = await getLocalWorker(lang);
+        if (worker && typeof worker.setParameters === 'function') {
+          await worker.setParameters({
+            tessedit_pageseg_mode: '6',
+            preserve_interword_spaces: '1',
+          }).catch(() => {});
+        }
+        try {
+          const { data } = await worker.recognize(cropDataUrl, {}, { blocks: true, text: true });
+          const rawParts = [];
+          if (data && Array.isArray(data.blocks)) {
+            for (const block of data.blocks) {
+              for (const para of block.paragraphs || []) {
+                for (const line of para.lines || []) {
+                  const words = Array.isArray(line.words) ? line.words : [];
+                  if (words.length > 0) {
+                    const kept = words
+                      .map((w) => String((w && w.text) || '').trim().replace(/\|/g, 'I').replace(GARBAGE_EDGE_RE, ''))
+                      .filter((t) => t && (countLetters(t) > 0 || /[0-9]/.test(t)));
+                    if (kept.length > 0) rawParts.push(kept.join(' '));
+                  } else if (line.text) {
+                    const t = String(line.text).replace(/\|/g, 'I').replace(GARBAGE_EDGE_RE, '').trim();
+                    if (t && countLetters(t) > 0) rawParts.push(t);
+                  }
+                }
+              }
+            }
+          }
+          const joined =
+            rawParts.length > 0
+              ? rawParts.join(' ')
+              : String((data && data.text) || '').replace(/\|/g, 'I');
+          return {
+            text: root.LinguaBubbleEngine
+              ? root.LinguaBubbleEngine.cleanComicOcrText(joined)
+              : joined.replace(/\s+/g, ' ').trim(),
+          };
+        } finally {
+          if (worker && typeof worker.setParameters === 'function') {
+            await worker.setParameters({
+              tessedit_pageseg_mode: '11',
+              preserve_interword_spaces: '1',
+            }).catch(() => {});
+          }
+        }
+      });
+      ocrQueue = job.catch(() => {});
+      return job;
+    }
+    const fallback = await recognizeBlocks(cropDataUrl, lang);
+    return {
+      text: root.LinguaBubbleEngine
+        ? root.LinguaBubbleEngine.cleanComicOcrText(fallback.extractedText || '')
+        : String(fallback.extractedText || '').trim(),
+    };
+  }
+
   root.LinguaOcr = {
     recognizeBlocks,
+    recognizeBubbleCrop,
     runDirectOcr,
     clusterOcrLines,
     ocrLangToLibreHint,

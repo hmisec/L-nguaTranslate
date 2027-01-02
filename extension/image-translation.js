@@ -7,8 +7,8 @@
 (function (root) {
   'use strict';
 
-  const MAX_IMAGE_DIM = 1280;
-  const JPEG_QUALITY = 0.85;
+  const MAX_IMAGE_DIM = 1800;
+  const JPEG_QUALITY = 0.94;
 
   function fileToDataUrl(file) {
     return new Promise((resolve, reject) => {
@@ -427,7 +427,12 @@
     return dataUrl;
   }
 
-  async function translateImageDataUrl(dataUrl, targetLang = 'tr', style = 'dogal') {
+  async function translateImageDataUrl(dataUrl, targetLang = 'tr', style = 'dogal', options = {}) {
+    const smartBubbleDetect = options.smartBubbleDetect !== false;
+    const skipWatermarks = options.skipWatermarks !== false;
+    const detectExtraText = Boolean(options.detectExtraText);
+    const bubbleEngine = root.LinguaBubbleEngine || null;
+
     const optimized = await optimizeImageDataUrl(dataUrl);
     const tgtName = root.LinguaTranslator
       ? root.LinguaTranslator.getLanguageName(targetLang)
@@ -446,14 +451,15 @@
       const geminiSlots = await root.LinguaRouter.getAvailableGeminiOcrKeys();
       if (geminiSlots.length > 0) {
         const { mimeType, base64 } = parseDataUrl(optimized);
-        const prompt = `Bu görseldeki TÜM görünür metinleri hızlı OCR ile oku ve kaynak dili algıla.
+        const prompt = `Bu görseldeki TÜM konuşma/düşünce balonlarındaki metinleri yüksek doğrulukla oku ve kaynak dili algıla.
 
 KURALLAR:
 1. Bir konuşma balonu, düşünce balonu veya çok satırlı paragrafı ASLA satır satır bölme; her balonu TEK blok yap.
-2. Konuşma balonlarında "box" (0-1000 arası [ymin, xmin, ymax, xmax]), dar bir sütun değil metnin yatay ve ortalı yayılabileceği TAM GENİŞ İÇ ALANI kapsasın.
+2. Konuşma balonlarında "box" (0-1000 arası [ymin, xmin, ymax, xmax]), metnin yatay ve ortalı yayılabileceği TAM GENİŞ İÇ ALANI kapsasın.
 3. "bgColor" baskın arka plan hex (beyaz balon için "#ffffff"), "textColor" yüksek kontrastlı yazı rengi hex (ör. "#111827") olsun.
 4. "isBubble": Konuşma/düşünce balonuysa true, düz metin/tabela/afiş ise false.
-5. Arka plan desenlerini, gürültüyü veya okunmayan sembolleri UYDURMA; yalnızca net okunabilen gerçek metinleri döndür.
+5. Köşe filigranlarını, site URL'lerini, SubscribeStar/Patreon/Comics logolarını ve sanatçı imzalarını ATLA.
+6. Arka plan desenlerini veya okunmayan sembolleri UYDURMA; yalnızca net okunabilen gerçek metinleri döndür.
 
 Sadece geçerli JSON döndür:
 {
@@ -473,7 +479,7 @@ Sadece geçerli JSON döndür:
           try {
             const raw = await root.LinguaGemini.generate({
               systemInstruction:
-                'Yüksek hızlı ve yüksek doğruluklu OCR ve konuşma balonu çıkarıcısısın. Çeviri yapma; sadece doğru metinleri ve kutuları JSON olarak döndür.',
+                'Yüksek doğruluklu çizgi roman OCR ve konuşma balonu çıkarıcısısın. Çeviri yapma; filigranları atla, balonları tam cümle olarak JSON döndür.',
               parts: [
                 { inlineData: { mimeType, data: base64 } },
                 { text: prompt },
@@ -487,6 +493,9 @@ Sadece geçerli JSON döndür:
             detectedLangCode = parsed.detectedLangCode || 'auto';
             detectedLangName = parsed.detectedLangName || 'Otomatik';
             rawBlocks = Array.isArray(parsed.blocks) ? parsed.blocks : [];
+            if (skipWatermarks && bubbleEngine) {
+              rawBlocks = rawBlocks.filter((b) => !bubbleEngine.isLikelyWatermarkOrLogo(b.original, b.box));
+            }
             ocrEngineUsed = slot.total > 1 ? `gemini-ocr-#${slot.index}` : 'gemini-ocr';
             break;
           } catch (err) {
@@ -496,14 +505,70 @@ Sadece geçerli JSON döndür:
       }
     }
 
-    // 2. Yedek (Kotasız & sınırsız): Gemini anahtarı yoksa veya hepsi kotaya takıldıysa yerel Tesseract.js OCR
-    if (!ocrEngineUsed && root.LinguaOcr && typeof root.LinguaOcr.recognizeBlocks === 'function') {
+    // 2. Akıllı Yerel Balon OCR (Kotasız & sınırsız): Önce balonları tek tek kesip büyüterek PSM 6 ile oku!
+    if (!ocrEngineUsed && smartBubbleDetect && bubbleEngine && root.LinguaOcr && typeof root.LinguaOcr.recognizeBubbleCrop === 'function' && typeof document !== 'undefined' && typeof Image !== 'undefined') {
+      try {
+        const imgEl = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Görsel yüklenemedi.'));
+          el.src = dataUrl;
+        });
+        const bubbles = bubbleEngine.detectSpeechBubblesForOcr(imgEl, {
+          maxBubbles: 24,
+          rtl: ocrLang === 'jpn',
+        });
+        if (bubbles.length > 0) {
+          for (const rb of bubbles) {
+            const cropRes = await root.LinguaOcr.recognizeBubbleCrop(rb.cropDataUrl, ocrLang);
+            const cleaned = bubbleEngine.cleanComicOcrText((cropRes && cropRes.text) || '');
+            const letterCount = (cleaned.match(/[a-zA-Z\u00C0-\u024F\u0400-\u04FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g) || []).length;
+            if (!cleaned || letterCount < 2) continue;
+            if (skipWatermarks && bubbleEngine.isLikelyWatermarkOrLogo(cleaned, rb.box)) continue;
+            rawBlocks.push({
+              original: cleaned,
+              box: rb.box,
+              bgColor: rb.bgColor || '#ffffff',
+              textColor: rb.textColor || '#111827',
+              isBubble: true,
+            });
+          }
+          if (rawBlocks.length > 0) {
+            detectedLangCode = root.LinguaOcr.ocrLangToLibreHint(ocrLang) || 'auto';
+            detectedLangName = root.LinguaOcr.ocrLangToNameTr(ocrLang) || 'Otomatik';
+            ocrEngineUsed = `balon-ocr(${ocrLang})`;
+          }
+        }
+      } catch (_) {
+        // Balon kırpma başarısız olursa tam görsel yerel OCR'a düş
+      }
+    }
+
+    // 3. Yedek: Hiç balon bulunamadıysa veya ek metin taraması açıksa tam görsel Tesseract.js OCR (PSM 11)
+    if ((rawBlocks.length === 0 || detectExtraText) && root.LinguaOcr && typeof root.LinguaOcr.recognizeBlocks === 'function') {
       const ocrRes = await root.LinguaOcr.recognizeBlocks(optimized, ocrLang);
-      detectedLangCode = ocrRes.detectedLangCode || 'auto';
-      detectedLangName = ocrRes.detectedLangName || 'Otomatik';
-      rawBlocks = Array.isArray(ocrRes.blocks) ? ocrRes.blocks : [];
-      extractedFallback = String(ocrRes.extractedText || '').trim();
-      ocrEngineUsed = 'tesseract.js';
+      if (rawBlocks.length === 0) {
+        detectedLangCode = ocrRes.detectedLangCode || 'auto';
+        detectedLangName = ocrRes.detectedLangName || 'Otomatik';
+        extractedFallback = String(ocrRes.extractedText || '').trim();
+        ocrEngineUsed = `tesseract.js(${ocrLang})`;
+      }
+      const extraBlocks = Array.isArray(ocrRes.blocks) ? ocrRes.blocks : [];
+      for (const eb of extraBlocks) {
+        const cleaned = bubbleEngine
+          ? bubbleEngine.cleanComicOcrText(eb.original || '')
+          : String(eb.original || '').trim();
+        if (!cleaned) continue;
+        if (skipWatermarks && bubbleEngine && bubbleEngine.isLikelyWatermarkOrLogo(cleaned, eb.box)) {
+          continue;
+        }
+        const overlaps =
+          bubbleEngine &&
+          rawBlocks.some((rb) => bubbleEngine.boxOverlapRatio(rb.box, eb.box) >= 0.25);
+        if (!overlaps) {
+          rawBlocks.push({ ...eb, original: cleaned });
+        }
+      }
     }
 
     if (rawBlocks.length === 0 && !extractedFallback) {
@@ -609,54 +674,73 @@ Sadece geçerli JSON döndür:
     return 1.14;
   }
 
+  function hexToRgb(hex) {
+    const clean = String(hex || '').replace('#', '');
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return [255, 255, 255];
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+
   function renderTranslatedCanvas(imageEl, blocks, canvas) {
     const w = imageEl.naturalWidth || imageEl.width;
     const h = imageEl.naturalHeight || imageEl.height;
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
     ctx.drawImage(imageEl, 0, 0, w, h);
+    if (!blocks || blocks.length === 0) return;
 
-    const detector = createBubbleDetector(imageEl);
+    const bubbleEngine = root.LinguaBubbleEngine || null;
+    if (!bubbleEngine || typeof bubbleEngine.buildBubbleCleanMask !== 'function') {
+      return;
+    }
+
+    const srcImgData = ctx.getImageData(0, 0, w, h);
+    const srcCopy = new Uint8ClampedArray(srcImgData.data);
+    const outImgData = ctx.createImageData(w, h);
+    outImgData.data.set(srcCopy);
+
+    const fontFamily = "'Segoe UI', system-ui, -apple-system, sans-serif";
     const prepared = [];
 
-    // 1. Aşama: Tüm balonların geometrisini ve en iyi doğal font boyutunu hesapla
-    (blocks || []).forEach((b) => {
+    blocks.forEach((b) => {
       if (!b || !Array.isArray(b.box) || b.box.length !== 4) return;
-      const geo = detector ? detector.analyzeBox(b.box, Boolean(b.isBubble)) : null;
-      const coverBox = (geo && geo.coverBox) || b.box;
-      const textBox = (geo && geo.textBox) || b.box;
-      const isBubble = Boolean(geo ? geo.isBubble : b.isBubble);
-      const isPhotoMode = !(geo && (geo.detected || geo.bgColor));
-      const bgColor = isPhotoMode
-        ? 'rgba(15, 23, 42, 0.78)'
-        : (geo && geo.bgColor) || b.bgColor || '#ffffff';
-      const textColor = isPhotoMode
-        ? '#f8fafc'
-        : (geo && geo.textColor) || b.textColor || '#111827';
+      const mask = bubbleEngine.buildBubbleCleanMask(srcCopy, w, h, b.box, {
+        hintBubble: Boolean(b.isBubble),
+        maskPadding: b.maskPadding || 0,
+        forceRect: Boolean(b.forceRect),
+      });
+
+      const isBubble = Boolean(mask.isBubble || b.isBubble);
+      const bgColor = mask.bgColor || b.bgColor || '#ffffff';
+      const textColor = mask.textColor || b.textColor || '#111827';
+      const textBox = mask.textBox;
 
       const tx = Math.max(0, (textBox[1] / 1000) * w);
       const ty = Math.max(0, (textBox[0] / 1000) * h);
       const tw = Math.min(w - tx, Math.max(24, ((textBox[3] - textBox[1]) / 1000) * w));
       const th = Math.min(h - ty, Math.max(18, ((textBox[2] - textBox[0]) / 1000) * h));
-      const padX = isBubble ? Math.max(3, tw * 0.04) : Math.max(3, tw * 0.035);
-      const padY = isBubble ? Math.max(2, th * 0.04) : Math.max(2, th * 0.035);
-      const innerW = Math.max(12, tw - padX * 2);
-      const innerH = Math.max(12, th - padY * 2);
+      const padX = isBubble ? Math.max(4, tw * 0.04) : Math.max(3, tw * 0.03);
+      const padY = isBubble ? Math.max(3, th * 0.04) : Math.max(2, th * 0.03);
+      const innerW = Math.max(16, tw - padX * 2);
+      const innerH = Math.max(14, th - padY * 2);
       const text = String(b.translated || b.original || '').trim();
       const weight = isBubble ? '700' : '600';
 
-      const maxFont = Math.min(44, Math.max(10, Math.round(h * 0.085), Math.floor(th * 0.48)));
-      const minFont = 6.5;
+      const maxFont = Math.min(46, Math.max(11, Math.round(h * 0.068), Math.floor(th * 0.44)));
+      const minFont = 7;
 
       let bestSize = null;
       let bestLines = null;
       let lo = minFont;
       let hi = maxFont;
-
       for (let i = 0; i < 12; i++) {
         const mid = (lo + hi) / 2;
-        ctx.font = `${weight} ${mid.toFixed(2)}px 'Segoe UI', system-ui, -apple-system, sans-serif`;
+        ctx.font = `${weight} ${mid.toFixed(2)}px ${fontFamily}`;
         const lines = wrapLines(ctx, text, innerW, false);
         const lh = mid * lineHeightForFont(mid);
         if (lines && lines.length * lh <= innerH) {
@@ -668,64 +752,72 @@ Sadece geçerli JSON döndür:
         }
         if (hi - lo < 0.3) break;
       }
-
-      if (!bestLines) {
+      if (!bestLines || bestSize === null) {
         bestSize = minFont;
-        ctx.font = `${weight} ${bestSize}px 'Segoe UI', system-ui, -apple-system, sans-serif`;
+        ctx.font = `${weight} ${bestSize}px ${fontFamily}`;
         bestLines = wrapLines(ctx, text, innerW, true) || [text];
       }
 
       prepared.push({
-        coverBox, isBubble, isPhotoMode, bgColor, textColor, weight,
-        tx, ty, tw, th, innerW, innerH, text,
+        mask, isBubble, bgColor, textColor, weight,
+        tx, ty, tw, th, innerW, text,
         bestSize, bestLines,
       });
     });
 
-    // 2. Aşama: Kardeş diyalog balonlarında aşırı büyük tek kelimelik sapmaları dengede tut
+    // Kardeş konuşma balonlarında aşırı büyük tek kelimelik sapmaları dengede tut
     const bubbleSizes = prepared.filter((p) => p.isBubble).map((p) => p.bestSize).sort((a, b) => a - b);
-    if (bubbleSizes.length >= 3) {
+    if (bubbleSizes.length >= 2) {
       const median = bubbleSizes[Math.floor(bubbleSizes.length / 2)];
-      const cap = Math.max(16, median * 1.55);
+      const cap = Math.max(16, median * 1.45);
       prepared.forEach((p) => {
         if (p.isBubble && p.bestSize > cap) {
           p.bestSize = cap;
-          ctx.font = `${p.weight} ${cap.toFixed(2)}px 'Segoe UI', system-ui, -apple-system, sans-serif`;
+          ctx.font = `${p.weight} ${cap.toFixed(2)}px ${fontFamily}`;
           p.bestLines = wrapLines(ctx, p.text, p.innerW, false) || p.bestLines;
         }
       });
     }
 
-    // 3. Aşama: Yumuşak kenarlı profesyonel çizim
+    // 1. Geçiş: Piksel bazlı balon temizleme maskelerini uygula (dış sahneyi ve siyah konturu bozmaz!)
+    const outData = outImgData.data;
     prepared.forEach((p) => {
-      const cx = Math.max(0, (p.coverBox[1] / 1000) * w);
-      const cy = Math.max(0, (p.coverBox[0] / 1000) * h);
-      const cw = Math.min(w - cx, Math.max(24, ((p.coverBox[3] - p.coverBox[1]) / 1000) * w));
-      const ch = Math.min(h - cy, Math.max(18, ((p.coverBox[2] - p.coverBox[0]) / 1000) * h));
-
-      ctx.save();
-      ctx.fillStyle = p.bgColor;
-      if (!p.isPhotoMode) {
-        ctx.shadowColor = p.bgColor;
-        ctx.shadowBlur = 4;
-      } else {
-        ctx.shadowColor = 'rgba(2, 6, 23, 0.35)';
-        ctx.shadowBlur = 10;
+      const [br, bg, bb] = hexToRgb(p.bgColor);
+      const { roiX, roiY, roiW, roiH, alphaMask } = p.mask;
+      for (let ry = 0; ry < roiH; ry++) {
+        const oy = roiY + ry;
+        if (oy < 0 || oy >= h) continue;
+        for (let rx = 0; rx < roiW; rx++) {
+          const a = alphaMask[ry * roiW + rx];
+          if (a === 0) continue;
+          const ox = roiX + rx;
+          if (ox < 0 || ox >= w) continue;
+          const idx = (oy * w + ox) * 4;
+          const f = a / 255;
+          outData[idx] = Math.round(outData[idx] * (1 - f) + br * f);
+          outData[idx + 1] = Math.round(outData[idx + 1] * (1 - f) + bg * f);
+          outData[idx + 2] = Math.round(outData[idx + 2] * (1 - f) + bb * f);
+          outData[idx + 3] = 255;
+        }
       }
-      const r = p.isBubble ? Math.min(cw, ch) * 0.44 : p.isPhotoMode ? 8 : Math.min(5, ch / 6);
-      ctx.beginPath();
-      ctx.roundRect(cx, cy, cw, ch, r);
-      ctx.fill();
+    });
+    ctx.putImageData(outImgData, 0, 0);
 
-      ctx.shadowBlur = 0;
+    // 2. Geçiş: Çevrilmiş Türkçe metni her satırın gerçek balon genişliğinde ortalayarak çiz
+    prepared.forEach((p) => {
+      ctx.save();
       ctx.fillStyle = p.textColor;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `${p.weight} ${p.bestSize.toFixed(2)}px 'Segoe UI', system-ui, -apple-system, sans-serif`;
+      ctx.font = `${p.weight} ${p.bestSize.toFixed(2)}px ${fontFamily}`;
       const lh = p.bestSize * lineHeightForFont(p.bestSize);
       const startY = p.ty + p.th / 2 - ((p.bestLines.length - 1) * lh) / 2;
       p.bestLines.forEach((line, idx) => {
-        ctx.fillText(line, p.tx + p.tw / 2, startY + idx * lh, p.innerW);
+        const lineY = startY + idx * lh;
+        const span = p.mask.getRowSpanAt ? p.mask.getRowSpanAt(lineY) : null;
+        const cx = span ? (span.left + span.right) / 2 : p.tx + p.tw / 2;
+        const maxW = span ? Math.max(20, span.right - span.left) : p.innerW;
+        ctx.fillText(line, cx, lineY, maxW);
       });
       ctx.restore();
     });

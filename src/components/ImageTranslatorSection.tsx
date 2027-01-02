@@ -46,6 +46,7 @@ export function ImageTranslatorSection({
   const [copied, setCopied] = useState(false);
   const [smartBubbleDetect, setSmartBubbleDetect] = useState(true);
   const [skipWatermarks, setSkipWatermarks] = useState(true);
+  const [useAiVision, setUseAiVision] = useState(false);
   const [retranslatingIdx, setRetranslatingIdx] = useState<number | null>(null);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -105,7 +106,7 @@ export function ImageTranslatorSection({
     setLoading(true);
     try {
       let bubbles: PreCropBubble[] = [];
-      if (smartBubbleDetect) {
+      if (smartBubbleDetect && !useAiVision) {
         try {
           const img = new Image();
           img.src = imageDataUrl;
@@ -130,6 +131,7 @@ export function ImageTranslatorSection({
           targetLang,
           style: defaultStyle,
           skipWatermarks,
+          useAiVision,
           bubbles,
         }),
       });
@@ -286,6 +288,16 @@ export function ImageTranslatorSection({
               className="accent-indigo-600"
             />
             Filigran atla
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useAiVision}
+              onChange={(e) => setUseAiVision(e.target.checked)}
+              className="accent-indigo-600"
+            />
+            AI Vision OCR
           </label>
 
           <button

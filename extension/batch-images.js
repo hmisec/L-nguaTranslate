@@ -11,6 +11,8 @@
   const styleEl = document.getElementById('batch-style');
   const formatEl = document.getElementById('batch-format');
   const keepNameEl = document.getElementById('batch-keep-name');
+  const smartBubbleEl = document.getElementById('batch-smart-bubble');
+  const skipWatermarksEl = document.getElementById('batch-skip-watermarks');
 
   const startBtn = document.getElementById('batch-start-btn');
   const pauseBtn = document.getElementById('batch-pause-btn');
@@ -352,7 +354,15 @@
         item.outName = ensureUniqueName(spec.name, usedNames);
 
         const dataUrl = await window.LinguaImageTranslator.fileToDataUrl(item.file);
-        const result = await window.LinguaImageTranslator.translateImageDataUrl(dataUrl, targetLang, style);
+        const result = await window.LinguaImageTranslator.translateImageDataUrl(
+          dataUrl,
+          targetLang,
+          style,
+          {
+            smartBubbleDetect: smartBubbleEl ? Boolean(smartBubbleEl.checked) : true,
+            skipWatermarks: skipWatermarksEl ? Boolean(skipWatermarksEl.checked) : true,
+          }
+        );
         const imgEl = await loadImageEl(dataUrl);
 
         const canvas = document.createElement('canvas');

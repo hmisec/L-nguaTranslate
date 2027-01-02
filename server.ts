@@ -89,6 +89,7 @@ const EXTENSION_FILES = [
   'content.css',
   'gemini-service.js',
   'translation.js',
+  'bubble-engine.js',
   'image-translation.js',
   'batch-images.js',
   'screenshot.js',
@@ -675,8 +676,8 @@ async function runLocalOcr(
     const { data } = await worker.recognize(imageBuffer, {}, { blocks: true, text: true });
     const lines: RawOcrLine[] = [];
 
-    const minWordConf = isBubbleCrop ? 28 : 42;
-    const minLineConf = isBubbleCrop ? 35 : 58;
+    const minWordConf = isBubbleCrop ? 0 : 42;
+    const minLineConf = isBubbleCrop ? 18 : 58;
 
     if (Array.isArray(data.blocks)) {
       for (const block of data.blocks) {
@@ -687,11 +688,12 @@ async function runLocalOcr(
             const goodWords = rawWords.filter((w) => {
               const rawW = String(w.text || '').trim().replace(/\|/g, 'I');
               const stripped = rawW.replace(OCR_EDGE_GARBAGE_RE, '');
-              if (!stripped || Number(w.confidence || 0) < minWordConf) return false;
+              if (!stripped) return false;
+              if (!isBubbleCrop && Number(w.confidence || 0) < minWordConf) return false;
               const letters = countOcrLetters(stripped);
               const digits = (stripped.match(/[0-9]/g) || []).length;
               if (letters === 0 && digits === 0) return false;
-              if ((letters + digits) / stripped.length < (isBubbleCrop ? 0.5 : 0.6)) return false;
+              if ((letters + digits) / stripped.length < (isBubbleCrop ? 0.35 : 0.6)) return false;
               if (stripped.length === 1 && !/^[aAiIoO0-9]$/.test(stripped) && !isBubbleCrop) return false;
               return true;
             });
@@ -752,6 +754,7 @@ async function runLocalOcr(
 function cleanComicOcrText(raw: string): string {
   return String(raw || '')
     .replace(/\r\n/g, '\n')
+    .replace(/\|/g, 'I')
     .replace(/([a-zA-Z])-\s*\n\s*([a-zA-Z])/g, '$1$2')
     .replace(/([a-zA-Z])-\s+([a-zA-Z])/g, (match, a: string, b: string) =>
       match.includes(' - ') ? match : `${a}${b}`
@@ -759,6 +762,11 @@ function cleanComicOcrText(raw: string): string {
     .replace(/\n+/g, ' ')
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'")
+    .replace(/\bl'm\b/gi, "I'm")
+    .replace(/\bl'll\b/gi, "I'll")
+    .replace(/\bI'II\b/g, "I'll")
+    .replace(/\bl've\b/gi, "I've")
+    .replace(/\b1'm\b/gi, "I'm")
     .replace(/\s+/g, ' ')
     .replace(/\s+([.,!?;:])/g, '$1')
     .replace(/\.{2,}/g, '…')
@@ -766,7 +774,7 @@ function cleanComicOcrText(raw: string): string {
 }
 
 const WATERMARK_BRAND_RE =
-  /\b(subscribestar|patreon|fanbox|gumroad|boosty|ko-?fi|discord|twitter|x\.com|instagram|comics?|adult|watermark|copyright|all rights reserved|ps-?cal|pegasussmith)\b|\.(com|net|org|io|tv|me|gg)\b|[@©®™]/i;
+  /\b(subscribes?tar|patreon|fanbox|gumroad|boosty|ko-?fi|discord|twitter|x\.com|instagram|comics?|adult|yetişkin|watermark|copyright|all rights reserved|ps[- ]?cal|pegasussmith|pegasus)\b|cs\.com|\.(com|net|org|io|tv|me|gg|adult)\b|[@©®™]/i;
 
 function isLikelyWatermarkOrLogo(text: string, box: [number, number, number, number]): boolean {
   const clean = String(text || '').trim();

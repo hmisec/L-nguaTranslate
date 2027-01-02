@@ -464,9 +464,9 @@ export function detectSpeechBubblesForOcr(
     const fh = fy1 - fy0;
 
     // Tesseract'ın en sevdiği harf boyutu için küçük balonları büyüt
-    const targetLong = clamp(Math.max(fw, fh) * 2.2, 420, 1100);
+    const targetLong = clamp(Math.max(fw, fh) * 2.4, 480, 1200);
     const upScale = Math.max(1, Math.min(3.5, targetLong / Math.max(fw, fh)));
-    const padPx = 28;
+    const padPx = 36;
     const cw = Math.round(fw * upScale) + padPx * 2;
     const ch = Math.round(fh * upScale) + padPx * 2;
 
@@ -505,19 +505,9 @@ export function detectSpeechBubblesForOcr(
           ly < b.maskH &&
           b.interiorMask[ly * b.maskW + lx] === 1;
 
-        // Balon dış sınırına tam oturan pikselleri kontrol et (dış sahne sızmasın)
-        let strictlyInside = inside;
-        if (inside && lx > 0 && lx < b.maskW - 1 && ly > 0 && ly < b.maskH - 1) {
-          const nCount =
-            b.interiorMask[ly * b.maskW + (lx - 1)] +
-            b.interiorMask[ly * b.maskW + (lx + 1)] +
-            b.interiorMask[(ly - 1) * b.maskW + lx] +
-            b.interiorMask[(ly + 1) * b.maskW + lx];
-          if (nCount < 3) strictlyInside = false;
-        }
-
+        // Dış sahneyi temizle ama balon iç kenarındaki ince harfleri (ör. "THIS", "GER!") ASLA kesme
         const p = ((padPx + y) * cw + (padPx + x)) * 4;
-        if (!strictlyInside) {
+        if (!inside) {
           cd[p] = 255;
           cd[p + 1] = 255;
           cd[p + 2] = 255;
@@ -525,15 +515,15 @@ export function detectSpeechBubblesForOcr(
           continue;
         }
 
-        // Gri tonlama + yumuşak eşik/kontrast germe (JPEG gürültüsünü temizler, harfleri keskinleştirir)
+        // Yumuşak gri tonlama + kontrast germe (eğik/ince çizgi roman harflerini bozmadan keskinleştirir)
         const gVal = lumOf(cd[p], cd[p + 1], cd[p + 2]);
         let enhanced: number;
-        if (gVal >= 198) {
+        if (gVal >= 218) {
           enhanced = 255;
-        } else if (gVal <= 85) {
+        } else if (gVal <= 62) {
           enhanced = 0;
         } else {
-          enhanced = Math.round(((gVal - 85) / (198 - 85)) * 255);
+          enhanced = Math.round(((gVal - 62) / (218 - 62)) * 255);
         }
         cd[p] = enhanced;
         cd[p + 1] = enhanced;
