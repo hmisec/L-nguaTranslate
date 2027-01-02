@@ -1,0 +1,17 @@
+{
+  "name": "@lingua/extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:chrome": "node scripts/build.mjs chrome",
+    "build:firefox": "node scripts/build.mjs firefox",
+    "build": "node scripts/build.mjs chrome && node scripts/build.mjs firefox"
+  },
+  "dependencies": {
+    "@lingua/api": "workspace:*",
+    "@lingua/core": "workspace:*",
+    "@lingua/types": "workspace:*"
+  }
+}

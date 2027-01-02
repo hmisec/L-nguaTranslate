@@ -36,6 +36,8 @@ import { HistorySection } from './components/HistorySection';
 import { SettingsSection } from './components/SettingsSection';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { useLibreStatus } from './hooks/useLibreStatus';
+import { useAuthSync } from './hooks/useAuthSync';
+import { AccountControl } from '../packages/ui/src/index';
 
 const HISTORY_STORAGE_KEY = 'lingua_ai_history_v1';
 const SETTINGS_STORAGE_KEY = 'lingua_ai_settings_v1';
@@ -118,8 +120,21 @@ export default function App() {
     }
   }
 
+  const authSync = useAuthSync({
+    settings,
+    history,
+    onApplySyncedState: (remoteSettings, mergedHistory) => {
+      if (remoteSettings) setSettings(remoteSettings);
+      setHistory(mergedHistory);
+    },
+  });
+
   function updateSettings(patch: Partial<AppSettings>) {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      void authSync.pushSettings(next);
+      return next;
+    });
   }
 
   function addHistory(entry: Omit<HistoryItem, 'id' | 'createdAt' | 'favorite'>): HistoryItem {
@@ -131,20 +146,24 @@ export default function App() {
     };
     if (settings.saveHistory) {
       setHistory((prev) => [item, ...prev].slice(0, 200));
+      void authSync.pushHistoryItem(item);
     }
     return item;
   }
 
   function toggleFavorite(id: string) {
     setHistory((prev) => prev.map((i) => (i.id === id ? { ...i, favorite: !i.favorite } : i)));
+    void authSync.pushToggleFavorite(id);
   }
 
   function deleteHistory(id: string) {
     setHistory((prev) => prev.filter((i) => i.id !== id));
+    void authSync.pushDeleteHistory(id);
   }
 
   function clearHistory() {
     setHistory([]);
+    void authSync.pushClearHistory();
   }
 
   function navigateTo(next: SectionId) {
@@ -331,6 +350,14 @@ export default function App() {
                 Uygulamayı Kur
               </button>
             )}
+
+            <AccountControl
+              user={authSync.user}
+              loading={authSync.loading}
+              syncing={authSync.syncing}
+              onSignIn={() => void authSync.signIn()}
+              onSignOut={() => void authSync.signOut()}
+            />
 
             <a
               href="/api/desktop/download"

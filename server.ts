@@ -7,6 +7,7 @@ import path from 'path';
 import { ZipArchive } from 'archiver';
 import { GoogleGenAI } from '@google/genai';
 import { createWorker, type Worker as TesseractWorker } from 'tesseract.js';
+import { syncRouter } from './server/index.ts';
 import {
   azureTranslateBatch,
   cacheGet,
@@ -915,7 +916,33 @@ function extractRuntimeConfig(req: express.Request): RuntimeApiConfig | undefine
 }
 
 const app = express();
+app.use((req, res, next) => {
+  const origin = String(req.headers.origin || '').trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+  const isAllowedExtensionOrLocal =
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin) ||
+    /^moz-extension:\/\/[0-9a-f-]{36}$/i.test(origin) ||
+    /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin) ||
+    (host && origin === `https://${host}`) ||
+    (host && origin === `http://${host}`);
+
+  if (origin && isAllowedExtensionOrLocal) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Lingua-Config, X-Requested-With'
+    );
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: '32mb' }));
+app.use(syncRouter);
 
 // Health check
 app.get('/api/health', (req, res) => {

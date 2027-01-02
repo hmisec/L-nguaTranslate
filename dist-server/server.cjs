@@ -4,11 +4,15 @@ var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __copyProps = (to, from, except, desc) => {
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc2) => {
   if (from && typeof from === "object" || typeof from === "function") {
     for (let key of __getOwnPropNames(from))
       if (!__hasOwnProp.call(to, key) && key !== except)
-        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc2 = __getOwnPropDesc(from, key)) || desc2.enumerable });
   }
   return to;
 };
@@ -23,12 +27,549 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // server.ts
 var import_dotenv = __toESM(require("dotenv"), 1);
-var import_express = __toESM(require("express"), 1);
+var import_express2 = __toESM(require("express"), 1);
 var import_fs = __toESM(require("fs"), 1);
 var import_path = __toESM(require("path"), 1);
 var import_archiver = require("archiver");
 var import_genai2 = require("@google/genai");
 var import_tesseract = require("tesseract.js");
+
+// server/routes/sync.ts
+var import_express = require("express");
+
+// src/lib/firebase-admin.ts
+var import_app = require("firebase-admin/app");
+var import_auth = require("firebase-admin/auth");
+
+// firebase-applet-config.json
+var firebase_applet_config_default = {
+  projectId: "vast-store-h0z9n",
+  appId: "1:1038344768695:web:cef3960080c1b654915132",
+  apiKey: "AIzaSyAFGqLJAwe5cX104VC1e18gofZlyE2wPMU",
+  authDomain: "vast-store-h0z9n.firebaseapp.com",
+  storageBucket: "vast-store-h0z9n.firebasestorage.app",
+  messagingSenderId: "1038344768695",
+  measurementId: "",
+  oAuthClientId: "1038344768695-fv51tmnrrsgumek2qlkts87vpbk3b649.apps.googleusercontent.com",
+  recaptchaSiteKey: ""
+};
+
+// src/lib/firebase-admin.ts
+var adminApp = (0, import_app.getApps)().length ? (0, import_app.getApp)() : (0, import_app.initializeApp)({
+  projectId: firebase_applet_config_default.projectId
+});
+var adminAuth = (0, import_auth.getAuth)(adminApp);
+
+// src/middleware/auth.ts
+var requireAuth = async (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Oturum do\u011Frulamas\u0131 gerekli." });
+    return;
+  }
+  const token = authHeader.slice("Bearer ".length).trim();
+  if (!token) {
+    res.status(401).json({ error: "Ge\xE7ersiz oturum belirteci." });
+    return;
+  }
+  try {
+    req.user = await adminAuth.verifyIdToken(token);
+    next();
+  } catch (error) {
+    console.error("Error verifying Firebase ID token:", error);
+    res.status(401).json({ error: "Oturum s\xFCresi dolmu\u015F veya ge\xE7ersiz." });
+  }
+};
+
+// src/db/users.ts
+var import_drizzle_orm2 = require("drizzle-orm");
+
+// src/db/index.ts
+var import_node_postgres = require("drizzle-orm/node-postgres");
+var import_pg = require("pg");
+
+// src/db/schema.ts
+var schema_exports = {};
+__export(schema_exports, {
+  translationHistory: () => translationHistory,
+  translationHistoryRelations: () => translationHistoryRelations,
+  userSettings: () => userSettings,
+  userSettingsRelations: () => userSettingsRelations,
+  users: () => users,
+  usersRelations: () => usersRelations
+});
+var import_drizzle_orm = require("drizzle-orm");
+var import_pg_core = require("drizzle-orm/pg-core");
+var users = (0, import_pg_core.pgTable)("users", {
+  id: (0, import_pg_core.serial)("id").primaryKey(),
+  uid: (0, import_pg_core.text)("uid").notNull().unique(),
+  email: (0, import_pg_core.text)("email").notNull(),
+  displayName: (0, import_pg_core.text)("display_name").notNull().default(""),
+  photoUrl: (0, import_pg_core.text)("photo_url").notNull().default(""),
+  createdAt: (0, import_pg_core.timestamp)("created_at").defaultNow().notNull(),
+  updatedAt: (0, import_pg_core.timestamp)("updated_at").defaultNow().notNull()
+});
+var userSettings = (0, import_pg_core.pgTable)("user_settings", {
+  userId: (0, import_pg_core.integer)("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  theme: (0, import_pg_core.text)("theme").notNull().default("dark"),
+  targetLang: (0, import_pg_core.text)("target_lang").notNull().default("tr"),
+  style: (0, import_pg_core.text)("style").notNull().default("dogal"),
+  saveHistory: (0, import_pg_core.boolean)("save_history").notNull().default(true),
+  showFloatingButton: (0, import_pg_core.boolean)("show_floating_button").notNull().default(true),
+  confirmBeforeUpload: (0, import_pg_core.boolean)("confirm_before_upload").notNull().default(false),
+  preferredEngine: (0, import_pg_core.text)("preferred_engine").notNull().default("libretranslate"),
+  libreUrl: (0, import_pg_core.text)("libre_url").notNull().default("http://127.0.0.1:5000"),
+  allowCloudFallback: (0, import_pg_core.boolean)("allow_cloud_fallback").notNull().default(false),
+  updatedAt: (0, import_pg_core.timestamp)("updated_at").defaultNow().notNull()
+});
+var translationHistory = (0, import_pg_core.pgTable)(
+  "translation_history",
+  {
+    id: (0, import_pg_core.serial)("id").primaryKey(),
+    userId: (0, import_pg_core.integer)("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    clientId: (0, import_pg_core.text)("client_id").notNull(),
+    type: (0, import_pg_core.text)("type").notNull().default("text"),
+    sourceText: (0, import_pg_core.text)("source_text").notNull(),
+    translation: (0, import_pg_core.text)("translation").notNull(),
+    sourceLang: (0, import_pg_core.text)("source_lang").notNull().default("auto"),
+    detectedLangName: (0, import_pg_core.text)("detected_lang_name").notNull().default("Otomatik"),
+    targetLang: (0, import_pg_core.text)("target_lang").notNull().default("tr"),
+    style: (0, import_pg_core.text)("style").notNull().default("dogal"),
+    favorite: (0, import_pg_core.boolean)("favorite").notNull().default(false),
+    createdAt: (0, import_pg_core.timestamp)("created_at").defaultNow().notNull()
+  },
+  (table) => [
+    (0, import_pg_core.uniqueIndex)("translation_history_user_client_idx").on(table.userId, table.clientId),
+    (0, import_pg_core.index)("translation_history_user_created_idx").on(table.userId, table.createdAt)
+  ]
+);
+var usersRelations = (0, import_drizzle_orm.relations)(users, ({ one, many }) => ({
+  settings: one(userSettings, {
+    fields: [users.id],
+    references: [userSettings.userId]
+  }),
+  history: many(translationHistory)
+}));
+var userSettingsRelations = (0, import_drizzle_orm.relations)(userSettings, ({ one }) => ({
+  user: one(users, {
+    fields: [userSettings.userId],
+    references: [users.id]
+  })
+}));
+var translationHistoryRelations = (0, import_drizzle_orm.relations)(translationHistory, ({ one }) => ({
+  user: one(users, {
+    fields: [translationHistory.userId],
+    references: [users.id]
+  })
+}));
+
+// src/db/index.ts
+var createPool = () => {
+  if (!global._postgresPool) {
+    global._postgresPool = new import_pg.Pool({
+      host: process.env["SQL_HOST"],
+      user: process.env["SQL_USER"],
+      password: process.env["SQL_PASSWORD"],
+      database: process.env["SQL_DB_NAME"],
+      max: 10,
+      connectionTimeoutMillis: 15e3
+    });
+    global._postgresPool.on("error", (err) => {
+      console.error("Unexpected error on idle SQL pool client:", err);
+    });
+  }
+  return global._postgresPool;
+};
+var pool = createPool();
+var db = (0, import_node_postgres.drizzle)(pool, { schema: schema_exports });
+
+// src/db/users.ts
+var VALID_TYPES = /* @__PURE__ */ new Set(["text", "image", "batch_image", "screenshot", "webpage", "pdf"]);
+var VALID_STYLES = /* @__PURE__ */ new Set(["dogal", "resmi", "gunluk", "akademik", "teknik"]);
+function safeType(raw) {
+  return VALID_TYPES.has(raw) ? raw : "text";
+}
+function safeStyle(raw) {
+  return VALID_STYLES.has(raw) ? raw : "dogal";
+}
+async function getOrCreateUser(uid, email, displayName = "", photoUrl = "") {
+  try {
+    const result = await db.insert(users).values({
+      uid,
+      email,
+      displayName,
+      photoUrl,
+      updatedAt: /* @__PURE__ */ new Date()
+    }).onConflictDoUpdate({
+      target: users.uid,
+      set: {
+        email,
+        ...displayName ? { displayName } : {},
+        ...photoUrl ? { photoUrl } : {},
+        updatedAt: /* @__PURE__ */ new Date()
+      }
+    }).returning();
+    return result[0];
+  } catch (error) {
+    console.error("Database user upsert failed:", error);
+    throw new Error("Kullan\u0131c\u0131 profili senkronize edilemedi.", { cause: error });
+  }
+}
+async function getSettingsForUser(userId) {
+  try {
+    const rows = await db.select().from(userSettings).where((0, import_drizzle_orm2.eq)(userSettings.userId, userId)).limit(1);
+    return rows[0] || null;
+  } catch (error) {
+    console.error("Database getSettings failed:", error);
+    throw new Error("Ayarlar veritaban\u0131ndan okunamad\u0131.", { cause: error });
+  }
+}
+async function upsertSettingsForUser(userId, input) {
+  try {
+    const theme = input.theme === "light" ? "light" : "dark";
+    const targetLang = String(input.targetLang || "tr").slice(0, 16);
+    const style = safeStyle(String(input.style || "dogal"));
+    const saveHistory = typeof input.saveHistory === "boolean" ? input.saveHistory : true;
+    const showFloatingButton = typeof input.showFloatingButton === "boolean" ? input.showFloatingButton : true;
+    const confirmBeforeUpload = typeof input.confirmBeforeUpload === "boolean" ? input.confirmBeforeUpload : false;
+    const preferredEngine = String(input.preferredEngine || "libretranslate").slice(0, 40);
+    const libreUrl = String(input.libreUrl || "http://127.0.0.1:5000").slice(0, 240);
+    const allowCloudFallback = typeof input.allowCloudFallback === "boolean" ? input.allowCloudFallback : false;
+    const result = await db.insert(userSettings).values({
+      userId,
+      theme,
+      targetLang,
+      style,
+      saveHistory,
+      showFloatingButton,
+      confirmBeforeUpload,
+      preferredEngine,
+      libreUrl,
+      allowCloudFallback,
+      updatedAt: /* @__PURE__ */ new Date()
+    }).onConflictDoUpdate({
+      target: userSettings.userId,
+      set: {
+        theme,
+        targetLang,
+        style,
+        saveHistory,
+        showFloatingButton,
+        confirmBeforeUpload,
+        preferredEngine,
+        libreUrl,
+        allowCloudFallback,
+        updatedAt: /* @__PURE__ */ new Date()
+      }
+    }).returning();
+    return result[0];
+  } catch (error) {
+    console.error("Database upsertSettings failed:", error);
+    throw new Error("Ayarlar veritaban\u0131na kaydedilemedi.", { cause: error });
+  }
+}
+async function listHistoryForUser(userId, limit = 100) {
+  try {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    return await db.select({
+      id: translationHistory.id,
+      clientId: translationHistory.clientId,
+      type: translationHistory.type,
+      sourceText: translationHistory.sourceText,
+      translation: translationHistory.translation,
+      sourceLang: translationHistory.sourceLang,
+      detectedLangName: translationHistory.detectedLangName,
+      targetLang: translationHistory.targetLang,
+      style: translationHistory.style,
+      favorite: translationHistory.favorite,
+      createdAt: translationHistory.createdAt
+    }).from(translationHistory).where((0, import_drizzle_orm2.eq)(translationHistory.userId, userId)).orderBy((0, import_drizzle_orm2.desc)(translationHistory.createdAt)).limit(safeLimit);
+  } catch (error) {
+    console.error("Database listHistory failed:", error);
+    throw new Error("\xC7eviri ge\xE7mi\u015Fi okunamad\u0131.", { cause: error });
+  }
+}
+async function upsertHistoryItem(userId, item) {
+  try {
+    const clientId = String(item.clientId || "").trim().slice(0, 120);
+    if (!clientId) {
+      throw new Error("Ge\xE7ersiz ge\xE7mi\u015F kayd\u0131 kimli\u011Fi.");
+    }
+    const createdAt = item.createdAt && !Number.isNaN(Date.parse(item.createdAt)) ? new Date(item.createdAt) : /* @__PURE__ */ new Date();
+    const rows = await db.insert(translationHistory).values({
+      userId,
+      clientId,
+      type: safeType(item.type),
+      sourceText: String(item.sourceText || "").slice(0, 12e3),
+      translation: String(item.translation || "").slice(0, 12e3),
+      sourceLang: String(item.sourceLang || "auto").slice(0, 20),
+      detectedLangName: String(item.detectedLangName || "Otomatik").slice(0, 80),
+      targetLang: String(item.targetLang || "tr").slice(0, 20),
+      style: safeStyle(item.style),
+      favorite: Boolean(item.favorite),
+      createdAt
+    }).onConflictDoUpdate({
+      target: [translationHistory.userId, translationHistory.clientId],
+      set: {
+        favorite: Boolean(item.favorite),
+        translation: String(item.translation || "").slice(0, 12e3)
+      }
+    }).returning();
+    return rows[0];
+  } catch (error) {
+    console.error("Database upsertHistoryItem failed:", error);
+    throw new Error("\xC7eviri ge\xE7mi\u015Fi kaydedilemedi.", { cause: error });
+  }
+}
+async function toggleHistoryFavorite(userId, clientId) {
+  try {
+    const existing = await db.select({
+      id: translationHistory.id,
+      favorite: translationHistory.favorite
+    }).from(translationHistory).where(
+      (0, import_drizzle_orm2.and)((0, import_drizzle_orm2.eq)(translationHistory.userId, userId), (0, import_drizzle_orm2.eq)(translationHistory.clientId, clientId))
+    ).limit(1);
+    if (existing.length === 0) return null;
+    const nextFav = !existing[0].favorite;
+    const updated = await db.update(translationHistory).set({ favorite: nextFav }).where((0, import_drizzle_orm2.and)((0, import_drizzle_orm2.eq)(translationHistory.id, existing[0].id), (0, import_drizzle_orm2.eq)(translationHistory.userId, userId))).returning();
+    return updated[0] || null;
+  } catch (error) {
+    console.error("Database toggleFavorite failed:", error);
+    throw new Error("Favori durumu g\xFCncellenemedi.", { cause: error });
+  }
+}
+async function deleteHistoryItem(userId, clientId) {
+  try {
+    const deleted = await db.delete(translationHistory).where(
+      (0, import_drizzle_orm2.and)((0, import_drizzle_orm2.eq)(translationHistory.userId, userId), (0, import_drizzle_orm2.eq)(translationHistory.clientId, clientId))
+    ).returning({ id: translationHistory.id });
+    return deleted.length > 0;
+  } catch (error) {
+    console.error("Database deleteHistoryItem failed:", error);
+    throw new Error("Ge\xE7mi\u015F kayd\u0131 silinemedi.", { cause: error });
+  }
+}
+async function clearHistoryForUser(userId) {
+  try {
+    await db.delete(translationHistory).where((0, import_drizzle_orm2.eq)(translationHistory.userId, userId));
+    return true;
+  } catch (error) {
+    console.error("Database clearHistory failed:", error);
+    throw new Error("\xC7eviri ge\xE7mi\u015Fi temizlenemedi.", { cause: error });
+  }
+}
+
+// server/routes/sync.ts
+var syncRouter = (0, import_express.Router)();
+async function resolveUser(req) {
+  const token = req.user;
+  const email = typeof token.email === "string" ? token.email : "";
+  const displayName = typeof token.name === "string" ? token.name : "";
+  const photoUrl = typeof token.picture === "string" ? token.picture : "";
+  return getOrCreateUser(token.uid, email, displayName, photoUrl);
+}
+function serializeHistoryRow(row) {
+  return {
+    id: row.clientId,
+    type: row.type,
+    sourceText: row.sourceText,
+    translation: row.translation,
+    sourceLang: row.sourceLang,
+    detectedLangName: row.detectedLangName,
+    targetLang: row.targetLang,
+    style: row.style,
+    favorite: row.favorite,
+    createdAt: row.createdAt.toISOString()
+  };
+}
+syncRouter.get("/api/auth/me", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    res.json({
+      user: {
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoUrl: user.photoUrl
+      }
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Profil al\u0131namad\u0131.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.post("/api/sync/bootstrap", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    const localItems = Array.isArray(req.body?.localHistory) ? req.body.localHistory.slice(0, 60) : [];
+    for (const raw of localItems) {
+      const clientId = String(raw?.id || raw?.clientId || "").trim();
+      const sourceText = String(raw?.sourceText || "").trim();
+      const translation = String(raw?.translation || "").trim();
+      if (!clientId || !sourceText && !translation) continue;
+      await upsertHistoryItem(user.id, {
+        clientId,
+        type: String(raw?.type || "text"),
+        sourceText,
+        translation,
+        sourceLang: String(raw?.sourceLang || "auto"),
+        detectedLangName: String(raw?.detectedLangName || "Otomatik"),
+        targetLang: String(raw?.targetLang || "tr"),
+        style: String(raw?.style || "dogal"),
+        favorite: Boolean(raw?.favorite),
+        createdAt: typeof raw?.createdAt === "string" ? raw.createdAt : void 0
+      });
+    }
+    const [settings, rows] = await Promise.all([
+      getSettingsForUser(user.id),
+      listHistoryForUser(user.id, 120)
+    ]);
+    res.json({
+      user: {
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoUrl: user.photoUrl
+      },
+      settings: settings ? {
+        theme: settings.theme === "light" ? "light" : "dark",
+        targetLang: settings.targetLang,
+        style: settings.style,
+        saveHistory: settings.saveHistory,
+        showFloatingButton: settings.showFloatingButton,
+        confirmBeforeUpload: settings.confirmBeforeUpload,
+        preferredEngine: settings.preferredEngine,
+        libreUrl: settings.libreUrl,
+        allowCloudFallback: settings.allowCloudFallback,
+        updatedAt: settings.updatedAt.toISOString()
+      } : null,
+      history: rows.map(serializeHistoryRow)
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Senkronizasyon ba\u015Far\u0131s\u0131z.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.get("/api/settings", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    const settings = await getSettingsForUser(user.id);
+    res.json({ settings });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Ayarlar al\u0131namad\u0131.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.put("/api/settings", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    const saved = await upsertSettingsForUser(user.id, {
+      theme: req.body?.theme === "light" ? "light" : "dark",
+      targetLang: typeof req.body?.targetLang === "string" ? req.body.targetLang : "tr",
+      style: typeof req.body?.style === "string" ? req.body.style : "dogal",
+      saveHistory: typeof req.body?.saveHistory === "boolean" ? req.body.saveHistory : true,
+      showFloatingButton: typeof req.body?.showFloatingButton === "boolean" ? req.body.showFloatingButton : true,
+      confirmBeforeUpload: typeof req.body?.confirmBeforeUpload === "boolean" ? req.body.confirmBeforeUpload : false,
+      preferredEngine: typeof req.body?.preferredEngine === "string" ? req.body.preferredEngine : "libretranslate",
+      libreUrl: typeof req.body?.libreUrl === "string" ? req.body.libreUrl : "http://127.0.0.1:5000",
+      allowCloudFallback: typeof req.body?.allowCloudFallback === "boolean" ? req.body.allowCloudFallback : false
+    });
+    res.json({
+      settings: {
+        theme: saved.theme,
+        targetLang: saved.targetLang,
+        style: saved.style,
+        saveHistory: saved.saveHistory,
+        showFloatingButton: saved.showFloatingButton,
+        confirmBeforeUpload: saved.confirmBeforeUpload,
+        preferredEngine: saved.preferredEngine,
+        libreUrl: saved.libreUrl,
+        allowCloudFallback: saved.allowCloudFallback,
+        updatedAt: saved.updatedAt.toISOString()
+      }
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Ayarlar kaydedilemedi.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.get("/api/history", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    const limit = Number(req.query.limit || 120);
+    const rows = await listHistoryForUser(user.id, Number.isFinite(limit) ? limit : 120);
+    res.json({ history: rows.map(serializeHistoryRow) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Ge\xE7mi\u015F al\u0131namad\u0131.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.post("/api/history", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    const payload = {
+      clientId: String(req.body?.id || req.body?.clientId || "").trim(),
+      type: String(req.body?.type || "text"),
+      sourceText: String(req.body?.sourceText || ""),
+      translation: String(req.body?.translation || ""),
+      sourceLang: String(req.body?.sourceLang || "auto"),
+      detectedLangName: String(req.body?.detectedLangName || "Otomatik"),
+      targetLang: String(req.body?.targetLang || "tr"),
+      style: String(req.body?.style || "dogal"),
+      favorite: Boolean(req.body?.favorite),
+      createdAt: typeof req.body?.createdAt === "string" ? req.body.createdAt : void 0
+    };
+    if (!payload.clientId) {
+      res.status(400).json({ error: "Kay\u0131t kimli\u011Fi (id) zorunludur." });
+      return;
+    }
+    const saved = await upsertHistoryItem(user.id, payload);
+    res.status(201).json({ item: serializeHistoryRow(saved) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Kay\u0131t eklenemedi.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.patch("/api/history/:clientId/favorite", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    const clientId = String(req.params.clientId || "").trim();
+    const updated = await toggleHistoryFavorite(user.id, clientId);
+    if (!updated) {
+      res.status(404).json({ error: "Kay\u0131t bulunamad\u0131." });
+      return;
+    }
+    res.json({ item: serializeHistoryRow(updated) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Favori g\xFCncellenemedi.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.delete("/api/history/:clientId", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    const clientId = String(req.params.clientId || "").trim();
+    const ok = await deleteHistoryItem(user.id, clientId);
+    if (!ok) {
+      res.status(404).json({ error: "Kay\u0131t bulunamad\u0131." });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Kay\u0131t silinemedi.";
+    res.status(500).json({ error: message });
+  }
+});
+syncRouter.delete("/api/history", requireAuth, async (req, res) => {
+  try {
+    const user = await resolveUser(req);
+    await clearHistoryForUser(user.id);
+    res.json({ ok: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Ge\xE7mi\u015F temizlenemedi.";
+    res.status(500).json({ error: message });
+  }
+});
 
 // server-providers.ts
 var import_genai = require("@google/genai");
@@ -107,8 +648,8 @@ function parseKeyList(raw) {
     return true;
   });
 }
-function normalizeAllCapsForTranslation(text) {
-  const s = String(text || "").trim();
+function normalizeAllCapsForTranslation(text2) {
+  const s = String(text2 || "").trim();
   const letters = s.match(/[A-Za-zÇĞİÖŞÜçğıöşü\u00C0-\u024F\u0400-\u04FF]/g);
   if (!letters || letters.length < 4) return s;
   const upperCount = letters.filter((ch) => ch === ch.toUpperCase() && ch !== ch.toLowerCase()).length;
@@ -121,10 +662,10 @@ function normalizeAllCapsForTranslation(text) {
     (_, pre, ch) => pre + up(ch)
   );
 }
-function polishTranslatedText(text, targetLang) {
+function polishTranslatedText(text2, targetLang) {
   const isTr = String(targetLang || "").toLowerCase().startsWith("tr");
   const up = (ch) => isTr ? ch.toLocaleUpperCase("tr-TR") : ch.toUpperCase();
-  return String(text || "").replace(/\r\n/g, "\n").split("\n").map((line) => {
+  return String(text2 || "").replace(/\r\n/g, "\n").split("\n").map((line) => {
     const s = line.replace(/[ \t\f\v]+/g, " ").replace(/\s+([.,!?;:…])/g, "$1").replace(/\.{3,}/g, "\u2026").replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, "$1 $2").trim();
     if (!s) return "";
     return s.replace(
@@ -509,10 +1050,10 @@ function mapGoogleFreeLang(code) {
   if (c === "zh" || c === "zh-CN" || c === "zh-Hans") return "zh-CN";
   return c.split("-")[0].toLowerCase();
 }
-async function googleFreeTranslateOne(text, targetLang, sourceLang = "auto") {
+async function googleFreeTranslateOne(text2, targetLang, sourceLang = "auto") {
   const sl = mapGoogleFreeLang(sourceLang);
   const tl = mapGoogleFreeLang(targetLang);
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&dt=at&q=${encodeURIComponent(normalizeAllCapsForTranslation(text))}`;
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&dt=at&q=${encodeURIComponent(normalizeAllCapsForTranslation(text2))}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 14e3);
   try {
@@ -538,7 +1079,7 @@ async function googleFreeTranslateOne(text, targetLang, sourceLang = "auto") {
       }
     }
     return {
-      translatedText: polishTranslatedText(translated || text, targetLang),
+      translatedText: polishTranslatedText(translated || text2, targetLang),
       detectedLangCode: detected || "auto",
       alternatives: Array.from(new Set(altList)).slice(0, 5)
     };
@@ -738,8 +1279,8 @@ function normalizeLibreCode(code) {
   if (!norm) return "auto";
   return norm;
 }
-function normalizeUpperForLibre(text, sourceLang) {
-  const s = String(text || "");
+function normalizeUpperForLibre(text2, sourceLang) {
+  const s = String(text2 || "");
   const letters = s.match(/[A-Za-zÇĞİÖŞÜçğıöşü\u00C0-\u024F\u0400-\u04FF]/g);
   if (!letters || letters.length < 4) return s;
   const upperCount = letters.filter((ch) => ch === ch.toUpperCase() && ch !== ch.toLowerCase()).length;
@@ -752,10 +1293,10 @@ function normalizeUpperForLibre(text, sourceLang) {
     (_, pre, ch) => pre + toUp(ch)
   );
 }
-function polishPreservingParagraphs(text, targetLang) {
+function polishPreservingParagraphs(text2, targetLang) {
   const isTr = String(targetLang || "").toLowerCase().startsWith("tr");
   const toUp = (ch) => isTr ? ch.toLocaleUpperCase("tr-TR") : ch.toUpperCase();
-  return String(text || "").replace(/\r\n/g, "\n").split("\n").map((line) => {
+  return String(text2 || "").replace(/\r\n/g, "\n").split("\n").map((line) => {
     const cleaned = line.replace(/[ \t\f\v]+/g, " ").replace(/\s+([.,!?;:…])/g, "$1").replace(/\.{3,}/g, "\u2026").replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, "$1 $2").trim();
     if (!cleaned) return "";
     return cleaned.replace(
@@ -1052,11 +1593,11 @@ function splitLongParagraph(paragraph, maxChars = LIBRE_PARAGRAPH_CHUNK_CHARS) {
   return chunks;
 }
 async function translateTextWithLibre(rawText, sourceLang = "auto", targetLang = "tr", alternatives = 0, apiConfig) {
-  const text = String(rawText ?? "").replace(/\r\n/g, "\n").trim();
-  if (!text) {
+  const text2 = String(rawText ?? "").replace(/\r\n/g, "\n").trim();
+  if (!text2) {
     throw new LibreTranslateError(400, "EMPTY_TEXT", "\xC7evrilecek metin bo\u015F olamaz.");
   }
-  if (text.length > LIBRE_MAX_TEXT_LENGTH) {
+  if (text2.length > LIBRE_MAX_TEXT_LENGTH) {
     throw new LibreTranslateError(
       413,
       "TEXT_TOO_LONG",
@@ -1072,13 +1613,13 @@ async function translateTextWithLibre(rawText, sourceLang = "auto", targetLang =
   await ensureLanguagePairSupported(cfg, src, tgt, apiConfig);
   if (src !== "auto" && src === tgt) {
     return {
-      translatedText: text,
+      translatedText: text2,
       detectedLangCode: src,
       alternatives: [],
       engine: "libretranslate"
     };
   }
-  const cacheKey = `libre:${cfg.baseUrl}|${src}|${tgt}|${alternatives}|${text}`;
+  const cacheKey = `libre:${cfg.baseUrl}|${src}|${tgt}|${alternatives}|${text2}`;
   const cached = cacheGet(cacheKey);
   if (cached) {
     return {
@@ -1088,14 +1629,14 @@ async function translateTextWithLibre(rawText, sourceLang = "auto", targetLang =
       engine: "libretranslate"
     };
   }
-  const lines = text.split("\n");
-  const isSingleBlock = lines.length === 1 && text.length <= LIBRE_PARAGRAPH_CHUNK_CHARS;
+  const lines = text2.split("\n");
+  const isSingleBlock = lines.length === 1 && text2.length <= LIBRE_PARAGRAPH_CHUNK_CHARS;
   let detectedLangCode = src === "auto" ? "auto" : src;
   let translatedText = "";
   let altList = [];
   if (isSingleBlock) {
     const payload = {
-      q: normalizeUpperForLibre(text, src),
+      q: normalizeUpperForLibre(text2, src),
       source: src,
       target: tgt,
       format: "text"
@@ -1549,8 +2090,8 @@ async function routedTranslateBatch(items, targetLang = "tr", sourceLang = "auto
 function isEmailCredential(val) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());
 }
-function chunkTextForMyMemory(text, maxBytes = 440) {
-  const clean = String(text || "").trim();
+function chunkTextForMyMemory(text2, maxBytes = 440) {
+  const clean = String(text2 || "").trim();
   if (!clean) return [];
   if (Buffer.byteLength(clean, "utf8") <= maxBytes) return [clean];
   const sentences = clean.match(/[^.!?\n]+[.!?\n]+|[^.!?\n]+/g) || [clean];
@@ -1633,12 +2174,12 @@ async function mymemoryTranslateBatch(items, targetLang, sourceLang, credential)
   }
   return { translations, detectedLangCode: detected };
 }
-async function routedTranslateOne(text, sourceLang = "auto", targetLang = "tr", style = "dogal", detailed = false, apiConfig) {
+async function routedTranslateOne(text2, sourceLang = "auto", targetLang = "tr", style = "dogal", detailed = false, apiConfig) {
   const allowCloud = isCloudFallbackAllowed(apiConfig);
   const preferred = String(apiConfig?.preferredEngine || "libretranslate").trim();
   if (!allowCloud || preferred === "libretranslate") {
     try {
-      const local = await translateTextWithLibre(text, sourceLang, targetLang, detailed ? 3 : 0, apiConfig);
+      const local = await translateTextWithLibre(text2, sourceLang, targetLang, detailed ? 3 : 0, apiConfig);
       return {
         translatedText: local.translatedText,
         detectedLangCode: local.detectedLangCode,
@@ -1649,11 +2190,11 @@ async function routedTranslateOne(text, sourceLang = "auto", targetLang = "tr", 
       if (!allowCloud) throw err;
     }
   }
-  const routed = await routedTranslateBatch([text], targetLang, sourceLang, style, apiConfig);
+  const routed = await routedTranslateBatch([text2], targetLang, sourceLang, style, apiConfig);
   let alternatives = [];
   if (detailed && allowCloud) {
     try {
-      const g = await googleFreeTranslateOne(text, targetLang, sourceLang);
+      const g = await googleFreeTranslateOne(text2, targetLang, sourceLang);
       alternatives = g.alternatives;
     } catch {
     }
@@ -1665,8 +2206,8 @@ async function routedTranslateOne(text, sourceLang = "auto", targetLang = "tr", 
     engine: routed.engine
   };
 }
-function splitSentences(text) {
-  const matches = String(text || "").match(/[^.!?\n]+[.!?]+|[^.!?\n]+/g);
+function splitSentences(text2) {
+  const matches = String(text2 || "").match(/[^.!?\n]+[.!?]+|[^.!?\n]+/g);
   if (!matches) return [];
   return matches.map((s) => s.trim()).filter((s) => s.length > 0).slice(0, 20);
 }
@@ -1767,24 +2308,24 @@ async function runLocalOcr(imageBuffer, imgW = 0, ocrLang = "eng", options) {
               return true;
             });
             if (rawWords.length > 0 && goodWords.length === 0) continue;
-            const text = goodWords.length > 0 ? goodWords.map((w) => String(w.text || "").trim().replace(/\|/g, "I").replace(OCR_EDGE_GARBAGE_RE, "")).filter(Boolean).join(" ") : String(line.text || "").replace(/\|/g, "I").replace(/\s+/g, " ").trim().replace(OCR_EDGE_GARBAGE_RE, "");
+            const text2 = goodWords.length > 0 ? goodWords.map((w) => String(w.text || "").trim().replace(/\|/g, "I").replace(OCR_EDGE_GARBAGE_RE, "")).filter(Boolean).join(" ") : String(line.text || "").replace(/\|/g, "I").replace(/\s+/g, " ").trim().replace(OCR_EDGE_GARBAGE_RE, "");
             const conf = goodWords.length > 0 ? goodWords.reduce((sum, w) => sum + Number(w.confidence || 0), 0) / goodWords.length : Number(line.confidence || 0);
             const x0 = goodWords.length > 0 ? Math.min(...goodWords.map((w) => w.bbox.x0)) : line.bbox.x0;
             const y0 = goodWords.length > 0 ? Math.min(...goodWords.map((w) => w.bbox.y0)) : line.bbox.y0;
             const x1 = goodWords.length > 0 ? Math.max(...goodWords.map((w) => w.bbox.x1)) : line.bbox.x1;
             const y1 = goodWords.length > 0 ? Math.max(...goodWords.map((w) => w.bbox.y1)) : line.bbox.y1;
-            if (!text || conf < minLineConf) continue;
+            if (!text2 || conf < minLineConf) continue;
             const rawNonWs = String(line.text || "").replace(/\s+/g, "").length;
             if (rawNonWs > 0 && rawWords.length === 0 && countOcrLetters(line.text || "") / rawNonWs < 0.45) continue;
-            const nonWs = text.replace(/\s+/g, "").length;
-            if (nonWs === 0 || countOcrLetters(text) / nonWs < (isBubbleCrop ? 0.5 : 0.62)) continue;
-            const tokens = text.split(" ").filter(Boolean);
+            const nonWs = text2.replace(/\s+/g, "").length;
+            if (nonWs === 0 || countOcrLetters(text2) / nonWs < (isBubbleCrop ? 0.5 : 0.62)) continue;
+            const tokens = text2.split(" ").filter(Boolean);
             if (!isBubbleCrop && !tokens.some((t) => countOcrLetters(t) >= 2)) continue;
             if (!isBubbleCrop && tokens.length === 1 && nonWs <= 2 && conf < 82) continue;
             const singleCharCount = tokens.filter((t) => t.replace(/[^a-zA-Z0-9]/g, "").length <= 1).length;
             if (!isBubbleCrop && tokens.length >= 3 && singleCharCount / tokens.length > 0.5) continue;
-            if (!isBubbleCrop && imgW > 0 && text.length <= 6 && x1 - x0 > imgW * 0.42) continue;
-            lines.push({ text, x0, y0, x1, y1, confidence: conf });
+            if (!isBubbleCrop && imgW > 0 && text2.length <= 6 && x1 - x0 > imgW * 0.42) continue;
+            lines.push({ text: text2, x0, y0, x1, y1, confidence: conf });
           }
         }
       }
@@ -1805,8 +2346,8 @@ function cleanComicOcrText(raw) {
   ).replace(/\n+/g, " ").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, "\u2026").trim();
 }
 var WATERMARK_BRAND_RE = /\b(subscribestar|patreon|fanbox|gumroad|boosty|ko-?fi|discord|twitter|x\.com|instagram|comics?|adult|watermark|copyright|all rights reserved|ps-?cal|pegasussmith)\b|\.(com|net|org|io|tv|me|gg)\b|[@©®™]/i;
-function isLikelyWatermarkOrLogo(text, box) {
-  const clean = String(text || "").trim();
+function isLikelyWatermarkOrLogo(text2, box) {
+  const clean = String(text2 || "").trim();
   if (!clean) return true;
   const [ymin, xmin, ymax, xmax] = box;
   const boxW = Math.max(0, xmax - xmin);
@@ -1917,8 +2458,28 @@ function extractRuntimeConfig(req) {
   const merged = { ...fromHeader || {}, ...fromBody || {} };
   return Object.keys(merged).length > 0 ? merged : void 0;
 }
-var app = (0, import_express.default)();
-app.use(import_express.default.json({ limit: "32mb" }));
+var app = (0, import_express2.default)();
+app.use((req, res, next) => {
+  const origin = String(req.headers.origin || "").trim();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").trim();
+  const isAllowedExtensionOrLocal = /^chrome-extension:\/\/[a-p]{32}$/.test(origin) || /^moz-extension:\/\/[0-9a-f-]{36}$/i.test(origin) || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin) || host && origin === `https://${host}` || host && origin === `http://${host}`;
+  if (origin && isAllowedExtensionOrLocal) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, X-Lingua-Config, X-Requested-With"
+    );
+  }
+  if (req.method === "OPTIONS") {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+app.use(import_express2.default.json({ limit: "32mb" }));
+app.use(syncRouter);
 app.get("/api/health", (req, res) => {
   const runtimeCfg = extractRuntimeConfig(req);
   let libreUrl = DEFAULT_LIBRE_URL;
@@ -2040,18 +2601,18 @@ app.post("/api/gemini/translate", async (req, res) => {
 });
 app.post("/api/gemini/tool", async (req, res) => {
   try {
-    const text = sanitizeString(req.body?.text, 12e3);
+    const text2 = sanitizeString(req.body?.text, 12e3);
     const tool = sanitizeString(req.body?.tool || "summarize", 24);
     const targetLang = sanitizeString(req.body?.targetLang || "tr", 16);
     const apiConfig = extractRuntimeConfig(req);
-    if (!text) {
+    if (!text2) {
       res.status(400).json({ error: "Analiz edilecek metin bo\u015F olamaz." });
       return;
     }
     if (tool === "summarize" || tool === "simplify") {
-      const parts = splitSentences(text);
+      const parts = splitSentences(text2);
       const picked = tool === "summarize" ? parts.slice(0, Math.min(4, Math.max(2, parts.length))) : parts;
-      const sourceText = picked.length > 0 ? picked.join("\n") : text;
+      const sourceText = picked.length > 0 ? picked.join("\n") : text2;
       const tr = await routedTranslateOne(sourceText, "auto", targetLang, "dogal", false, apiConfig);
       const output = tool === "summarize" ? tr.translatedText.split(/\n+/).map((line) => line.trim()).filter(Boolean).map((line) => `\u2022 ${line}`).join("\n") : tr.translatedText;
       res.json({ output, engine: tr.engine });
@@ -2076,7 +2637,7 @@ app.post("/api/gemini/tool", async (req, res) => {
 
 Metin:
 """
-${text}
+${text2}
 """`,
       store: false
     });
@@ -2141,11 +2702,11 @@ app.post("/api/gemini/image-translate", async (req, res) => {
           psm: "6",
           isBubbleCrop: true
         });
-        const text = cleanComicOcrText(ocrRes.fullText);
-        if (!text || countOcrLetters(text) < 2) continue;
-        if (skipWatermarks && isLikelyWatermarkOrLogo(text, box)) continue;
+        const text2 = cleanComicOcrText(ocrRes.fullText);
+        if (!text2 || countOcrLetters(text2) < 2) continue;
+        if (skipWatermarks && isLikelyWatermarkOrLogo(text2, box)) continue;
         extractedBlocks.push({
-          original: text,
+          original: text2,
           box,
           bgColor: /^#[0-9a-fA-F]{6}$/.test(String(rb.bgColor || "")) ? String(rb.bgColor) : "#ffffff",
           textColor: /^#[0-9a-fA-F]{6}$/.test(String(rb.textColor || "")) ? String(rb.textColor) : "#111827",
@@ -2484,7 +3045,7 @@ export class ErrorOverlay {}
     app.use(vite.middlewares);
   } else {
     const distDir = import_path.default.resolve(ROOT_DIR, "dist");
-    app.use(import_express.default.static(distDir));
+    app.use(import_express2.default.static(distDir));
     app.get("*", (_req, res) => {
       res.sendFile(import_path.default.resolve(distDir, "index.html"));
     });

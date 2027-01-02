@@ -1,0 +1,19 @@
+{
+  "name": "@lingua/ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.tsx",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "dependencies": {
+    "@lingua/types": "workspace:*",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

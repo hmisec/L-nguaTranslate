@@ -1,0 +1,18 @@
+{
+  "name": "@lingua/web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config vite.config.ts",
+    "build": "vite build --config vite.config.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@lingua/api": "workspace:*",
+    "@lingua/auth": "workspace:*",
+    "@lingua/core": "workspace:*",
+    "@lingua/types": "workspace:*",
+    "@lingua/ui": "workspace:*"
+  }
+}
