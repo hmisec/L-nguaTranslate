@@ -1,3 +1,5 @@
+import { buildBubbleCleanMask, type CleanedBubbleMask } from './bubble-engine';
+
 export interface LanguageOption {
   code: string;
   name: string;
@@ -39,6 +41,14 @@ export interface ImageBlock {
   bgColor?: string;
   textColor?: string;
   isBubble?: boolean;
+  /** Metin boyutu çarpanı (0.5 – 1.8) */
+  fontScale?: number;
+  /** Balon temizleme iç/dış ayarı (-2 .. +8 px) */
+  maskPadding?: number;
+  /** Zorla dikdörtgen arka plan kullan (otomatik şekil maskeleme yerine) */
+  forceRect?: boolean;
+  /** Kullanıcı özel arka plan seçimi ('auto' | '#ffffff' | '#111827') */
+  bgOverride?: 'auto' | '#ffffff' | '#111827';
 }
 
 export interface RuntimeApiConfig {
@@ -272,218 +282,11 @@ function clampNum(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function rgbToHex(r: number, g: number, b: number): string {
-  const to = (n: number) => clampNum(Math.round(n), 0, 255).toString(16).padStart(2, '0');
-  return `#${to(r)}${to(g)}${to(b)}`;
-}
-
-function createWebBubbleDetector(img: HTMLImageElement) {
-  try {
-    const nw = img.naturalWidth || img.width;
-    const nh = img.naturalHeight || img.height;
-    if (nw < 24 || nh < 24) return null;
-
-    const scale = Math.min(1, 420 / Math.max(nw, nh));
-    const sw = Math.max(16, Math.round(nw * scale));
-    const sh = Math.max(16, Math.round(nh * scale));
-    const c = document.createElement('canvas');
-    c.width = sw;
-    c.height = sh;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0, sw, sh);
-    const data = ctx.getImageData(0, 0, sw, sh).data;
-
-    const pixelAt = (x: number, y: number): [number, number, number] => {
-      const ix = clampNum(Math.round(x), 0, sw - 1);
-      const iy = clampNum(Math.round(y), 0, sh - 1);
-      const idx = (iy * sw + ix) * 4;
-      return [data[idx], data[idx + 1], data[idx + 2]];
-    };
-
-    const dist = (a: [number, number, number], br: number, bg: number, bb: number) =>
-      Math.abs(a[0] - br) + Math.abs(a[1] - bg) + Math.abs(a[2] - bb);
-
-    return (rawBox: [number, number, number, number], hintBubble: boolean) => {
-      const [rawY1, rawX1, rawY2, rawX2] = rawBox;
-      const padOrig = 10;
-      const coverFallback: [number, number, number, number] = [
-        clampNum(rawY1 - padOrig, 0, 1000),
-        clampNum(rawX1 - padOrig, 0, 1000),
-        clampNum(rawY2 + padOrig, 0, 1000),
-        clampNum(rawX2 + padOrig, 0, 1000),
-      ];
-      const x1 = clampNum(Math.floor((rawX1 / 1000) * sw), 0, sw - 1);
-      const y1 = clampNum(Math.floor((rawY1 / 1000) * sh), 0, sh - 1);
-      const x2 = clampNum(Math.ceil((rawX2 / 1000) * sw), x1 + 1, sw - 1);
-      const y2 = clampNum(Math.ceil((rawY2 / 1000) * sh), y1 + 1, sh - 1);
-      const bw = x2 - x1;
-      const bh = y2 - y1;
-      const cx = (x1 + x2) / 2;
-      const cy = (y1 + y2) / 2;
-
-      const buckets = new Map<number, { count: number; r: number; g: number; b: number }>();
-      const sx = Math.max(1, Math.floor(bw / 20));
-      const sy = Math.max(1, Math.floor(bh / 20));
-      let total = 0;
-      for (let y = y1; y <= y2; y += sy) {
-        for (let x = x1; x <= x2; x += sx) {
-          const [r, g, b] = pixelAt(x, y);
-          const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-          const entry = buckets.get(key) || { count: 0, r: 0, g: 0, b: 0 };
-          entry.count++;
-          entry.r += r;
-          entry.g += g;
-          entry.b += b;
-          buckets.set(key, entry);
-          total++;
-        }
-      }
-      let best: { count: number; r: number; g: number; b: number } | null = null;
-      for (const entry of buckets.values()) {
-        if (!best || entry.count > best.count) best = entry;
-      }
-      if (!best || total === 0) return null;
-
-      const bgR = best.r / best.count;
-      const bgG = best.g / best.count;
-      const bgB = best.b / best.count;
-      const bgRatio = best.count / total;
-      const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
-      const bgHex = rgbToHex(bgR, bgG, bgB);
-      const textHex = bgLum > 148 ? '#111827' : '#f8fafc';
-
-      const looksBubble = hintBubble || (bgRatio >= 0.48 && (bgLum > 205 || bgLum < 45));
-      if (!looksBubble) {
-        return {
-          isBubble: hintBubble,
-          coverBox: coverFallback,
-          textBox: coverFallback,
-          bgColor: bgRatio >= 0.36 ? bgHex : undefined,
-          textColor: bgRatio >= 0.36 ? textHex : undefined,
-        };
-      }
-
-      const tol = 58;
-      const maxBridge = Math.max(4, Math.round(Math.min(sw, sh) * 0.032));
-      const isBg = (x: number, y: number) =>
-        x >= 0 && x < sw && y >= 0 && y < sh && dist(pixelAt(x, y), bgR, bgG, bgB) <= tol;
-
-      const scanRay = (px: number, py: number, dx: number, dy: number, maxDist: number) => {
-        let lastX = px;
-        let lastY = py;
-        let hitBorder = false;
-        for (let d = 1; d <= maxDist; d++) {
-          const nx = Math.round(px + dx * d);
-          const ny = Math.round(py + dy * d);
-          if (nx <= 0 || nx >= sw - 1 || ny <= 0 || ny >= sh - 1) {
-            return { x: nx, y: ny, hitEdge: true };
-          }
-          if (isBg(nx, ny)) {
-            lastX = nx;
-            lastY = ny;
-            continue;
-          }
-          let bridged = false;
-          for (let g = 1; g <= maxBridge; g++) {
-            const bx = Math.round(px + dx * (d + g));
-            const by = Math.round(py + dy * (d + g));
-            if (bx <= 0 || bx >= sw - 1 || by <= 0 || by >= sh - 1) break;
-            if (isBg(bx, by) && isBg(bx + dx, by + dy) && isBg(bx + dx * 2, by + dy * 2)) {
-              d += g;
-              lastX = bx;
-              lastY = by;
-              bridged = true;
-              break;
-            }
-          }
-          if (!bridged) {
-            hitBorder = true;
-            break;
-          }
-        }
-        return { x: lastX, y: lastY, hitEdge: !hitBorder };
-      };
-
-      const maxScanX = Math.min(Math.round(sw * 0.44), Math.max(Math.round(bw * 2.4), 115));
-      const maxScanY = Math.min(Math.round(sh * 0.4), Math.max(Math.round(bh * 1.7), 90));
-
-      const h1L = scanRay(cx, cy, -1, 0, maxScanX);
-      const h1R = scanRay(cx, cy, 1, 0, maxScanX);
-      const midX = h1L.hitEdge || h1R.hitEdge ? cx : (h1L.x + h1R.x) / 2;
-      const v1U = scanRay(midX, cy, 0, -1, maxScanY);
-      const v1D = scanRay(midX, cy, 0, 1, maxScanY);
-      const midY = v1U.hitEdge || v1D.hitEdge ? cy : (v1U.y + v1D.y) / 2;
-
-      const hL = scanRay(midX, midY, -1, 0, maxScanX);
-      const hR = scanRay(midX, midY, 1, 0, maxScanX);
-      const vU = scanRay(midX, midY, 0, -1, maxScanY);
-      const vD = scanRay(midX, midY, 0, 1, maxScanY);
-
-      if ((hL.hitEdge && hR.hitEdge) || (vU.hitEdge && vD.hitEdge)) {
-        return {
-          isBubble: hintBubble,
-          coverBox: coverFallback,
-          textBox: coverFallback,
-          bgColor: bgHex,
-          textColor: textHex,
-        };
-      }
-
-      const bL = hL.hitEdge ? Math.max(x1 - bw * 0.25, 0) : hL.x;
-      const bR = hR.hitEdge ? Math.min(x2 + bw * 0.25, sw - 1) : hR.x;
-      const bT = vU.hitEdge ? Math.max(y1 - bh * 0.2, 0) : vU.y;
-      const bB = vD.hitEdge ? Math.min(y2 + bh * 0.2, sh - 1) : vD.y;
-      const bW = bR - bL;
-      const bH = bB - bT;
-
-      if (bW < Math.max(20, bw * 0.7) || bH < Math.max(16, bh * 0.7)) {
-        return {
-          isBubble: hintBubble,
-          coverBox: coverFallback,
-          textBox: coverFallback,
-          bgColor: bgHex,
-          textColor: textHex,
-        };
-      }
-
-      const band = bH * 0.24;
-      const upL = scanRay(midX, clampNum(midY - band, 1, sh - 2), -1, 0, maxScanX);
-      const upR = scanRay(midX, clampNum(midY - band, 1, sh - 2), 1, 0, maxScanX);
-      const dnL = scanRay(midX, clampNum(midY + band, 1, sh - 2), -1, 0, maxScanX);
-      const dnR = scanRay(midX, clampNum(midY + band, 1, sh - 2), 1, 0, maxScanX);
-
-      let safeL = Math.max(bL + bW * 0.09, Math.max(upL.x, dnL.x) + bW * 0.04);
-      let safeR = Math.min(bR - bW * 0.09, Math.min(upR.x, dnR.x) - bW * 0.04);
-      let safeT = bT + bH * 0.14;
-      let safeB = bB - bH * 0.14;
-
-      if (safeR - safeL < bW * 0.56) {
-        safeL = bL + bW * 0.14;
-        safeR = bR - bW * 0.14;
-      }
-      if (safeB - safeT < bH * 0.52) {
-        safeT = bT + bH * 0.16;
-        safeB = bB - bH * 0.16;
-      }
-
-      const textBox: [number, number, number, number] = [
-        clampNum((safeT / sh) * 1000, 0, 1000),
-        clampNum((safeL / sw) * 1000, 0, 1000),
-        clampNum((safeB / sh) * 1000, 0, 1000),
-        clampNum((safeR / sw) * 1000, 0, 1000),
-      ];
-      const coverBox: [number, number, number, number] = [
-        clampNum(Math.min(coverFallback[0], textBox[0]), (bT / sh) * 1000 + 4, 1000),
-        clampNum(Math.min(coverFallback[1], textBox[1]), (bL / sw) * 1000 + 4, 1000),
-        clampNum(Math.max(coverFallback[2], textBox[2]), 0, (bB / sh) * 1000 - 4),
-        clampNum(Math.max(coverFallback[3], textBox[3]), 0, (bR / sw) * 1000 - 4),
-      ];
-      return { isBubble: true, coverBox, textBox, bgColor: bgHex, textColor: textHex };
-    };
-  } catch {
-    return null;
-  }
+function parseHexRgb(hex: string): [number, number, number] {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!m) return [255, 255, 255];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
 function wrapCanvasLines(
@@ -493,6 +296,7 @@ function wrapCanvasLines(
   allowBreakWord: boolean
 ): string[] | null {
   const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (words.length === 0) return [];
   const lines: string[] = [];
   let current = '';
   for (const word of words) {
@@ -524,12 +328,74 @@ function wrapCanvasLines(
   return lines;
 }
 
+/**
+ * Balon içinde satırların dengeli görünmesini sağlar (son satırda tek kısa kelime kalmasını önler).
+ */
+function balanceWrappedLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  baseLines: string[]
+): string[] {
+  if (baseLines.length < 2) return baseLines;
+  const targetCount = baseLines.length;
+  let lo = maxWidth * 0.62;
+  let hi = maxWidth;
+  let best = baseLines;
+  for (let i = 0; i < 6; i++) {
+    const mid = (lo + hi) / 2;
+    const candidate = wrapCanvasLines(ctx, text, mid, false);
+    if (candidate && candidate.length <= targetCount) {
+      best = candidate;
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return best;
+}
+
 function lineHeightForWebFont(size: number): number {
-  if (size < 9.5) return 1.09;
-  if (size < 11.5) return 1.14;
-  if (size < 16) return 1.2;
-  if (size < 26) return 1.18;
+  if (size < 10) return 1.12;
+  if (size < 13) return 1.16;
+  if (size < 18) return 1.2;
+  if (size < 28) return 1.18;
   return 1.14;
+}
+
+function applyMaskPixelsToCanvas(
+  imgData: ImageData,
+  mask: CleanedBubbleMask,
+  origW: number,
+  origH: number
+): void {
+  const [br, bg, bb] = parseHexRgb(mask.bgColor);
+  const data = imgData.data;
+  const { roiX, roiY, roiW, roiH, alphaMask } = mask;
+
+  for (let ly = 0; ly < roiH; ly++) {
+    const py = roiY + ly;
+    if (py < 0 || py >= origH) continue;
+    for (let lx = 0; lx < roiW; lx++) {
+      const a = alphaMask[ly * roiW + lx];
+      if (a <= 4) continue;
+      const px = roiX + lx;
+      if (px < 0 || px >= origW) continue;
+      const p = (py * origW + px) * 4;
+      const t = a >= 245 ? 1 : a / 255;
+      if (t >= 1) {
+        data[p] = br;
+        data[p + 1] = bg;
+        data[p + 2] = bb;
+        data[p + 3] = 255;
+      } else {
+        data[p] = Math.round(data[p] * (1 - t) + br * t);
+        data[p + 1] = Math.round(data[p + 1] * (1 - t) + bg * t);
+        data[p + 2] = Math.round(data[p + 2] * (1 - t) + bb * t);
+        data[p + 3] = 255;
+      }
+    }
+  }
 }
 
 export function drawTranslatedOverlay(
@@ -541,14 +407,21 @@ export function drawTranslatedOverlay(
   const h = img.naturalHeight || img.height;
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return;
 
   ctx.drawImage(img, 0, 0, w, h);
-  const analyzeBox = createWebBubbleDetector(img);
+  if (!blocks || blocks.length === 0) return;
+
+  // Orijinal piksel verisini tek seferde oku (balon temizleme maskeleri hep temiz kaynak üzerinde hesaplanır)
+  const srcImgData = ctx.getImageData(0, 0, w, h);
+  const srcCopy = new Uint8ClampedArray(srcImgData.data);
+  const outImgData = ctx.createImageData(w, h);
+  outImgData.data.set(srcCopy);
 
   interface PreparedBlock {
-    coverBox: [number, number, number, number];
+    block: ImageBlock;
+    mask: CleanedBubbleMask;
     isBubble: boolean;
     bgColor: string;
     textColor: string;
@@ -562,30 +435,48 @@ export function drawTranslatedOverlay(
     bestLines: string[];
   }
 
+  const fontFamily = '"Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif';
   const prepared: PreparedBlock[] = [];
 
   blocks.forEach((b) => {
     if (!b || !Array.isArray(b.box) || b.box.length !== 4) return;
-    const geo = analyzeBox ? analyzeBox(b.box, Boolean(b.isBubble)) : null;
-    const coverBox = geo?.coverBox || b.box;
-    const textBox = geo?.textBox || b.box;
-    const isBubble = Boolean(geo?.isBubble || b.isBubble);
-    const bgColor = geo?.bgColor || b.bgColor || '#ffffff';
-    const textColor = geo?.textColor || b.textColor || '#111827';
+    const overrideBg =
+      b.bgOverride === '#ffffff' || b.bgOverride === '#111827' ? b.bgOverride : undefined;
+    const overrideTxt =
+      overrideBg === '#ffffff'
+        ? '#111827'
+        : overrideBg === '#111827'
+          ? '#f8fafc'
+          : undefined;
+
+    const mask = buildBubbleCleanMask(srcCopy, w, h, b.box, {
+      hintBubble: Boolean(b.isBubble),
+      maskPadding: b.maskPadding ?? 0,
+      forceRect: Boolean(b.forceRect),
+      overrideBgColor: overrideBg,
+      overrideTextColor: overrideTxt,
+    });
+
+    const isBubble = Boolean(mask.isBubble || b.isBubble);
+    const bgColor = mask.bgColor || b.bgColor || '#ffffff';
+    const textColor = mask.textColor || b.textColor || '#111827';
+    const textBox = mask.textBox;
 
     const tx = Math.max(0, (textBox[1] / 1000) * w);
     const ty = Math.max(0, (textBox[0] / 1000) * h);
     const tw = Math.min(w - tx, Math.max(24, ((textBox[3] - textBox[1]) / 1000) * w));
     const th = Math.min(h - ty, Math.max(18, ((textBox[2] - textBox[0]) / 1000) * h));
 
-    const padX = isBubble ? Math.max(3, tw * 0.04) : Math.max(2, tw * 0.03);
-    const padY = isBubble ? Math.max(2, th * 0.04) : Math.max(2, th * 0.03);
-    const innerW = Math.max(12, tw - padX * 2);
-    const innerH = Math.max(12, th - padY * 2);
+    const padX = isBubble ? Math.max(4, tw * 0.04) : Math.max(3, tw * 0.03);
+    const padY = isBubble ? Math.max(3, th * 0.04) : Math.max(2, th * 0.03);
+    const innerW = Math.max(16, tw - padX * 2);
+    const innerH = Math.max(14, th - padY * 2);
 
     const text = String(b.translated || b.original || '').trim();
-    const maxFont = Math.min(44, Math.max(10, Math.round(h * 0.085), Math.floor(th * 0.48)));
-    const minFont = 6.5;
+    const scaleFactor = clampNum(b.fontScale ?? 1, 0.5, 1.8);
+    const baseMaxFont = Math.min(46, Math.max(11, Math.round(h * 0.068), Math.floor(th * 0.44)));
+    const maxFont = Math.max(8, baseMaxFont);
+    const minFont = 7;
 
     let bestSize: number | null = null;
     let bestLines: string[] | null = null;
@@ -594,7 +485,7 @@ export function drawTranslatedOverlay(
 
     for (let i = 0; i < 12; i++) {
       const mid = (lo + hi) / 2;
-      ctx.font = `600 ${mid.toFixed(2)}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      ctx.font = `600 ${mid.toFixed(2)}px ${fontFamily}`;
       const lines = wrapCanvasLines(ctx, text, innerW, false);
       const lineH = mid * lineHeightForWebFont(mid);
       if (lines && lines.length * lineH <= innerH) {
@@ -609,12 +500,23 @@ export function drawTranslatedOverlay(
 
     if (!bestLines || bestSize === null) {
       bestSize = minFont;
-      ctx.font = `600 ${bestSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      ctx.font = `600 ${bestSize}px ${fontFamily}`;
       bestLines = wrapCanvasLines(ctx, text, innerW, true) || [text];
+    } else {
+      const scaled = clampNum(bestSize * scaleFactor, minFont, Math.min(60, maxFont * 1.45));
+      ctx.font = `600 ${scaled.toFixed(2)}px ${fontFamily}`;
+      const scaledLines = wrapCanvasLines(ctx, text, innerW, false);
+      const scaledLineH = scaled * lineHeightForWebFont(scaled);
+      if (scaledLines && scaledLines.length * scaledLineH <= innerH * 1.15) {
+        bestSize = scaled;
+        bestLines = scaledLines;
+      }
+      bestLines = balanceWrappedLines(ctx, text, innerW, bestLines);
     }
 
     prepared.push({
-      coverBox,
+      block: b,
+      mask,
       isBubble,
       bgColor,
       textColor,
@@ -629,43 +531,68 @@ export function drawTranslatedOverlay(
     });
   });
 
-  // Normalize outlier giant dialogue bubbles across siblings
-  const bubbleSizes = prepared.filter((p) => p.isBubble).map((p) => p.bestSize).sort((a, b) => a - b);
-  if (bubbleSizes.length >= 3) {
+  // Komşu konuşma balonlarında tek kısa kelimelik balonların aşırı dev çıkmasını engelle
+  const bubbleSizes = prepared
+    .filter((p) => p.isBubble && (p.block.fontScale ?? 1) === 1)
+    .map((p) => p.bestSize)
+    .sort((a, b) => a - b);
+  if (bubbleSizes.length >= 2) {
     const median = bubbleSizes[Math.floor(bubbleSizes.length / 2)];
-    const cap = Math.max(16, median * 1.55);
+    const cap = Math.max(18, median * 1.38);
     prepared.forEach((p) => {
-      if (p.isBubble && p.bestSize > cap) {
+      if (p.isBubble && (p.block.fontScale ?? 1) === 1 && p.bestSize > cap) {
         p.bestSize = cap;
-        ctx.font = `600 ${cap.toFixed(2)}px "Plus Jakarta Sans", system-ui, sans-serif`;
-        p.bestLines = wrapCanvasLines(ctx, p.text, p.innerW, false) || p.bestLines;
+        ctx.font = `600 ${cap.toFixed(2)}px ${fontFamily}`;
+        const rewrapped = wrapCanvasLines(ctx, p.text, p.innerW, false) || p.bestLines;
+        p.bestLines = balanceWrappedLines(ctx, p.text, p.innerW, rewrapped);
       }
     });
   }
 
+  // 1. Geçiş: Balon içi piksel maskelerini uygula (orijinal harflerin TAMAMINI temizler!)
   prepared.forEach((p) => {
-    const cx = Math.max(0, (p.coverBox[1] / 1000) * w);
-    const cy = Math.max(0, (p.coverBox[0] / 1000) * h);
-    const cw = Math.min(w - cx, Math.max(24, ((p.coverBox[3] - p.coverBox[1]) / 1000) * w));
-    const ch = Math.min(h - cy, Math.max(18, ((p.coverBox[2] - p.coverBox[0]) / 1000) * h));
+    if (p.isBubble && !p.block.forceRect) {
+      applyMaskPixelsToCanvas(outImgData, p.mask, w, h);
+    }
+  });
+  ctx.putImageData(outImgData, 0, 0);
 
+  // 2. Geçiş: Balon olmayan / zorla dikdörtgen kutuları çiz + tüm çeviri metinlerini ortalayarak yerleştir
+  prepared.forEach((p) => {
     ctx.save();
-    ctx.fillStyle = p.bgColor;
-    ctx.globalAlpha = 0.98;
-    const r = p.isBubble ? Math.min(cw, ch) * 0.42 : Math.min(8, ch / 4);
-    ctx.beginPath();
-    ctx.roundRect(cx, cy, cw, ch, r);
-    ctx.fill();
+    if (!p.isBubble || p.block.forceRect) {
+      const cx = Math.max(0, (p.mask.coverBox[1] / 1000) * w);
+      const cy = Math.max(0, (p.mask.coverBox[0] / 1000) * h);
+      const cw = Math.min(w - cx, Math.max(24, ((p.mask.coverBox[3] - p.mask.coverBox[1]) / 1000) * w));
+      const ch = Math.min(h - cy, Math.max(18, ((p.mask.coverBox[2] - p.mask.coverBox[0]) / 1000) * h));
+      ctx.fillStyle = p.bgColor;
+      ctx.globalAlpha = 0.96;
+      const r = Math.min(10, ch / 3.5);
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cw, ch, r);
+      ctx.fill();
+    }
 
     ctx.globalAlpha = 1;
     ctx.fillStyle = p.textColor;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `600 ${p.bestSize.toFixed(2)}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.font = `600 ${p.bestSize.toFixed(2)}px ${fontFamily}`;
     const lineH = p.bestSize * lineHeightForWebFont(p.bestSize);
     const startY = p.ty + p.th / 2 - ((p.bestLines.length - 1) * lineH) / 2;
+
     p.bestLines.forEach((line, idx) => {
-      ctx.fillText(line, p.tx + p.tw / 2, startY + idx * lineH, p.innerW);
+      const ly = startY + idx * lineH;
+      let centerX = p.tx + p.tw / 2;
+      let maxRowW = p.innerW;
+      if (p.isBubble && !p.block.forceRect) {
+        const span = p.mask.getRowSpanAt(ly);
+        if (span) {
+          centerX = (span.left + span.right) / 2;
+          maxRowW = Math.max(p.innerW * 0.75, span.right - span.left);
+        }
+      }
+      ctx.fillText(line, centerX, ly, maxRowW);
     });
     ctx.restore();
   });

@@ -651,11 +651,29 @@ function countOcrLetters(str: string): number {
   return m ? m.length : 0;
 }
 
-async function runLocalOcr(imageBuffer: Buffer, imgW = 0, ocrLang = 'eng'): Promise<{ lines: RawOcrLine[]; fullText: string }> {
+async function runLocalOcr(
+  imageBuffer: Buffer,
+  imgW = 0,
+  ocrLang = 'eng',
+  options?: { psm?: '6' | '11'; isBubbleCrop?: boolean }
+): Promise<{ lines: RawOcrLine[]; fullText: string }> {
+  const psm = options?.psm || '11';
+  const isBubbleCrop = Boolean(options?.isBubbleCrop);
+
   const job = ocrQueue.then(async () => {
     const worker = await getOcrWorker(ocrLang);
+    await worker
+      .setParameters({
+        tessedit_pageseg_mode: psm as never,
+        preserve_interword_spaces: '1',
+      })
+      .catch(() => {});
+
     const { data } = await worker.recognize(imageBuffer, {}, { blocks: true, text: true });
     const lines: RawOcrLine[] = [];
+
+    const minWordConf = isBubbleCrop ? 28 : 42;
+    const minLineConf = isBubbleCrop ? 35 : 58;
 
     if (Array.isArray(data.blocks)) {
       for (const block of data.blocks) {
@@ -664,21 +682,29 @@ async function runLocalOcr(imageBuffer: Buffer, imgW = 0, ocrLang = 'eng'): Prom
             if (!line.bbox || line.bbox.x1 <= line.bbox.x0 || line.bbox.y1 <= line.bbox.y0) continue;
             const rawWords = Array.isArray(line.words) ? line.words : [];
             const goodWords = rawWords.filter((w) => {
-              const stripped = String(w.text || '').trim().replace(OCR_EDGE_GARBAGE_RE, '');
-              if (!stripped || Number(w.confidence || 0) < 42) return false;
+              const rawW = String(w.text || '').trim().replace(/\|/g, 'I');
+              const stripped = rawW.replace(OCR_EDGE_GARBAGE_RE, '');
+              if (!stripped || Number(w.confidence || 0) < minWordConf) return false;
               const letters = countOcrLetters(stripped);
               const digits = (stripped.match(/[0-9]/g) || []).length;
               if (letters === 0 && digits === 0) return false;
-              if ((letters + digits) / stripped.length < 0.6) return false;
-              if (stripped.length === 1 && !/^[aAiIoO0-9]$/.test(stripped)) return false;
+              if ((letters + digits) / stripped.length < (isBubbleCrop ? 0.5 : 0.6)) return false;
+              if (stripped.length === 1 && !/^[aAiIoO0-9]$/.test(stripped) && !isBubbleCrop) return false;
               return true;
             });
             if (rawWords.length > 0 && goodWords.length === 0) continue;
 
             const text =
               goodWords.length > 0
-                ? goodWords.map((w) => String(w.text || '').trim().replace(OCR_EDGE_GARBAGE_RE, '')).filter(Boolean).join(' ')
-                : String(line.text || '').replace(/\s+/g, ' ').trim().replace(OCR_EDGE_GARBAGE_RE, '');
+                ? goodWords
+                    .map((w) => String(w.text || '').trim().replace(/\|/g, 'I').replace(OCR_EDGE_GARBAGE_RE, ''))
+                    .filter(Boolean)
+                    .join(' ')
+                : String(line.text || '')
+                    .replace(/\|/g, 'I')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .replace(OCR_EDGE_GARBAGE_RE, '');
             const conf =
               goodWords.length > 0
                 ? goodWords.reduce((sum, w) => sum + Number(w.confidence || 0), 0) / goodWords.length
@@ -688,17 +714,17 @@ async function runLocalOcr(imageBuffer: Buffer, imgW = 0, ocrLang = 'eng'): Prom
             const x1 = goodWords.length > 0 ? Math.max(...goodWords.map((w) => w.bbox.x1)) : line.bbox.x1;
             const y1 = goodWords.length > 0 ? Math.max(...goodWords.map((w) => w.bbox.y1)) : line.bbox.y1;
 
-            if (!text || conf < 58) continue;
+            if (!text || conf < minLineConf) continue;
             const rawNonWs = String(line.text || '').replace(/\s+/g, '').length;
-            if (rawNonWs > 0 && rawWords.length === 0 && countOcrLetters(line.text || '') / rawNonWs < 0.5) continue;
+            if (rawNonWs > 0 && rawWords.length === 0 && countOcrLetters(line.text || '') / rawNonWs < 0.45) continue;
             const nonWs = text.replace(/\s+/g, '').length;
-            if (nonWs === 0 || countOcrLetters(text) / nonWs < 0.62) continue;
+            if (nonWs === 0 || countOcrLetters(text) / nonWs < (isBubbleCrop ? 0.5 : 0.62)) continue;
             const tokens = text.split(' ').filter(Boolean);
-            if (!tokens.some((t) => countOcrLetters(t) >= 2)) continue;
-            if (tokens.length === 1 && nonWs <= 2 && conf < 82) continue;
+            if (!isBubbleCrop && !tokens.some((t) => countOcrLetters(t) >= 2)) continue;
+            if (!isBubbleCrop && tokens.length === 1 && nonWs <= 2 && conf < 82) continue;
             const singleCharCount = tokens.filter((t) => t.replace(/[^a-zA-Z0-9]/g, '').length <= 1).length;
-            if (tokens.length >= 3 && singleCharCount / tokens.length > 0.5) continue;
-            if (imgW > 0 && text.length <= 6 && x1 - x0 > imgW * 0.42) continue;
+            if (!isBubbleCrop && tokens.length >= 3 && singleCharCount / tokens.length > 0.5) continue;
+            if (!isBubbleCrop && imgW > 0 && text.length <= 6 && x1 - x0 > imgW * 0.42) continue;
 
             lines.push({ text, x0, y0, x1, y1, confidence: conf });
           }
@@ -706,10 +732,70 @@ async function runLocalOcr(imageBuffer: Buffer, imgW = 0, ocrLang = 'eng'): Prom
       }
     }
 
-    return { lines, fullText: lines.map((l) => l.text).join('\n') };
+    const joined = isBubbleCrop
+      ? cleanComicOcrText(
+          lines.length > 0
+            ? lines.map((l) => l.text).join(' ')
+            : String(data.text || '').replace(/\|/g, 'I')
+        )
+      : lines.map((l) => l.text).join('\n');
+
+    return { lines, fullText: joined };
   });
   ocrQueue = job.catch(() => {});
   return job;
+}
+
+function cleanComicOcrText(raw: string): string {
+  return String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/([a-zA-Z])-\s*\n\s*([a-zA-Z])/g, '$1$2')
+    .replace(/([a-zA-Z])-\s+([a-zA-Z])/g, (match, a: string, b: string) =>
+      match.includes(' - ') ? match : `${a}${b}`
+    )
+    .replace(/\n+/g, ' ')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/\.{2,}/g, '…')
+    .trim();
+}
+
+const WATERMARK_BRAND_RE =
+  /\b(subscribestar|patreon|fanbox|gumroad|boosty|ko-?fi|discord|twitter|x\.com|instagram|comics?|adult|watermark|copyright|all rights reserved|ps-?cal|pegasussmith)\b|\.(com|net|org|io|tv|me|gg)\b|[@©®™]/i;
+
+function isLikelyWatermarkOrLogo(text: string, box: [number, number, number, number]): boolean {
+  const clean = String(text || '').trim();
+  if (!clean) return true;
+  const [ymin, xmin, ymax, xmax] = box;
+  const boxW = Math.max(0, xmax - xmin);
+  const boxH = Math.max(0, ymax - ymin);
+  const inCornerY = ymin >= 820 || ymax <= 150;
+  const inCornerX = xmin <= 180 || xmax >= 820;
+  const inEdgeCorner = inCornerY && inCornerX;
+
+  if (WATERMARK_BRAND_RE.test(clean) && (inCornerY || boxH < 95)) {
+    return true;
+  }
+  if (inEdgeCorner && boxW < 280 && boxH < 130) {
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length <= 2 && clean.length <= 18) return true;
+    if (/^[A-Z0-9._:/-]+$/.test(clean)) return true;
+  }
+  return false;
+}
+
+function boxOverlapRatio(a: [number, number, number, number], b: [number, number, number, number]): number {
+  const iy0 = Math.max(a[0], b[0]);
+  const ix0 = Math.max(a[1], b[1]);
+  const iy1 = Math.min(a[2], b[2]);
+  const ix1 = Math.min(a[3], b[3]);
+  if (iy1 <= iy0 || ix1 <= ix0) return 0;
+  const inter = (iy1 - iy0) * (ix1 - ix0);
+  const areaA = Math.max(1, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+  return inter / Math.min(areaA, areaB);
 }
 
 interface ClusteredBlock {
@@ -1031,6 +1117,9 @@ app.post('/api/gemini/image-translate', async (req, res) => {
     const style = sanitizeString(req.body?.style || 'dogal', 20);
     const ocrLang = sanitizeOcrLang(req.body?.ocrLang || 'eng');
     const useAiVision = Boolean(req.body?.useAiVision);
+    const skipWatermarks = req.body?.skipWatermarks !== false;
+    const detectExtraText = Boolean(req.body?.detectExtraText);
+    const rawBubbles = Array.isArray(req.body?.bubbles) ? req.body.bubbles.slice(0, 28) : [];
     const apiConfig = extractRuntimeConfig(req);
 
     const match = /^data:([^;]+);base64,(.+)$/.exec(rawDataUrl);
@@ -1049,13 +1138,16 @@ app.post('/api/gemini/image-translate', async (req, res) => {
     if (useAiVision && gKeys.length > 0) {
       try {
         const vision = await geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, gKeys[0]);
-        if (vision.blocks.length > 0) {
+        const filteredVision = skipWatermarks
+          ? vision.blocks.filter((b) => !isLikelyWatermarkOrLogo(b.original, b.box))
+          : vision.blocks;
+        if (filteredVision.length > 0) {
           res.json({
             detectedLangCode: vision.detectedLangCode,
             detectedLangName: getLangNameTr(vision.detectedLangCode),
-            extractedText: vision.extractedText,
-            translatedText: vision.translatedText,
-            blocks: vision.blocks,
+            extractedText: filteredVision.map((b) => b.original).filter(Boolean).join('\n'),
+            translatedText: filteredVision.map((b) => b.translated).filter(Boolean).join('\n'),
+            blocks: filteredVision,
             engine: 'gemini-vision',
           });
           return;
@@ -1065,11 +1157,77 @@ app.post('/api/gemini/image-translate', async (req, res) => {
       }
     }
 
-    const imageBuffer = Buffer.from(base64Data, 'base64');
-    const dims = getImageDimensions(imageBuffer);
-    const { lines, fullText } = await runLocalOcr(imageBuffer, dims.width, ocrLang);
+    const extractedBlocks: ClusteredBlock[] = [];
 
-    if (lines.length === 0 && !fullText) {
+    // 1. Aşama: İstemcinin piksel analiziyle ayırdığı, yüksek kontrastlı ve büyütülmüş konuşma balonlarını
+    //    Tesseract PSM 6 (tek düzgün metin bloğu) ile yüksek doğrulukla oku.
+    if (rawBubbles.length > 0) {
+      for (const rb of rawBubbles) {
+        if (!rb || typeof rb !== 'object') continue;
+        const box = Array.isArray(rb.box) && rb.box.length === 4 ? rb.box.map((n: unknown) => Math.max(0, Math.min(1000, Math.round(Number(n))))) as [number, number, number, number] : null;
+        const cropUrl = String(rb.cropDataUrl || '');
+        const cropMatch = /^data:([^;]+);base64,(.+)$/.exec(cropUrl);
+        if (!box || !cropMatch) continue;
+
+        const cropBuf = Buffer.from(cropMatch[2], 'base64');
+        const cropDims = getImageDimensions(cropBuf);
+        const ocrRes = await runLocalOcr(cropBuf, cropDims.width, ocrLang, {
+          psm: '6',
+          isBubbleCrop: true,
+        });
+        const text = cleanComicOcrText(ocrRes.fullText);
+        if (!text || countOcrLetters(text) < 2) continue;
+        if (skipWatermarks && isLikelyWatermarkOrLogo(text, box)) continue;
+
+        extractedBlocks.push({
+          original: text,
+          box,
+          bgColor: /^#[0-9a-fA-F]{6}$/.test(String(rb.bgColor || '')) ? String(rb.bgColor) : '#ffffff',
+          textColor: /^#[0-9a-fA-F]{6}$/.test(String(rb.textColor || '')) ? String(rb.textColor) : '#111827',
+          isBubble: rb.isBubble !== false,
+        });
+      }
+    }
+
+    // 2. Aşama: Balon bulunamadıysa (tabela/menü/koyu kutu) veya kullanıcı ek metin taramasını açtıysa tam görsel OCR (PSM 11)
+    const shouldRunFullScan = extractedBlocks.length === 0 || detectExtraText;
+    if (shouldRunFullScan) {
+      const imageBuffer = Buffer.from(base64Data, 'base64');
+      const dims = getImageDimensions(imageBuffer);
+      const { lines, fullText } = await runLocalOcr(imageBuffer, dims.width, ocrLang, {
+        psm: '11',
+        isBubbleCrop: false,
+      });
+
+      if (lines.length > 0) {
+        const clustered = clusterOcrLines(lines, dims.width, dims.height);
+        for (const cb of clustered) {
+          const cleaned = cleanComicOcrText(cb.original);
+          if (!cleaned || countOcrLetters(cleaned) < 2) continue;
+          if (skipWatermarks && isLikelyWatermarkOrLogo(cleaned, cb.box)) continue;
+          const overlapsBubble = extractedBlocks.some((eb) => boxOverlapRatio(eb.box, cb.box) >= 0.25);
+          if (!overlapsBubble) {
+            extractedBlocks.push({
+              ...cb,
+              original: cleaned,
+            });
+          }
+        }
+      } else if (extractedBlocks.length === 0 && fullText) {
+        const cleaned = cleanComicOcrText(fullText);
+        if (cleaned) {
+          extractedBlocks.push({
+            original: cleaned,
+            box: [100, 100, 900, 900],
+            bgColor: '#ffffff',
+            textColor: '#111827',
+            isBubble: false,
+          });
+        }
+      }
+    }
+
+    if (extractedBlocks.length === 0) {
       res.json({
         detectedLangCode: 'auto',
         detectedLangName: 'Metin Bulunamadı',
@@ -1081,11 +1239,10 @@ app.post('/api/gemini/image-translate', async (req, res) => {
       return;
     }
 
-    const clustered = clusterOcrLines(lines, dims.width, dims.height);
-    const originals = clustered.length > 0 ? clustered.map((b) => b.original) : [fullText];
+    const originals = extractedBlocks.map((b) => b.original);
     const batch = await routedTranslateBatch(originals, targetLang, 'auto', style, apiConfig);
 
-    const blocks = clustered.map((b, i) => ({
+    const blocks = extractedBlocks.map((b, i) => ({
       ...b,
       translated: batch.translations[i] || b.original,
     }));
@@ -1097,7 +1254,10 @@ app.post('/api/gemini/image-translate', async (req, res) => {
       extractedText: originals.filter(Boolean).join('\n'),
       translatedText: batch.translations.filter(Boolean).join('\n'),
       blocks,
-      engine: `tesseract.js(${ocrLang})+${batch.engine}`,
+      engine:
+        rawBubbles.length > 0 && extractedBlocks.some((b) => b.isBubble)
+          ? `balon-ocr(${ocrLang})+${batch.engine}`
+          : `tesseract.js(${ocrLang})+${batch.engine}`,
     });
   } catch (err) {
     const info = getRouteError(err);

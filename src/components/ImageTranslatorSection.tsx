@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, Loader2, Upload } from 'lucide-react';
+import { Check, Copy, Download, Loader2, RefreshCw, Trash2, Upload } from 'lucide-react';
 import {
   HistoryItem,
   ImageBlock,
@@ -7,9 +7,11 @@ import {
   SAMPLE_IMAGES,
   TranslationStyle,
   drawTranslatedOverlay,
+  getApiConfigHeaders,
   getLanguageName,
   urlToDataUrl,
 } from '../lib/languages';
+import { detectSpeechBubblesForOcr, type PreCropBubble } from '../lib/bubble-engine';
 
 interface ImageResult {
   detectedLangCode: string;
@@ -42,6 +44,9 @@ export function ImageTranslatorSection({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ImageResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const [smartBubbleDetect, setSmartBubbleDetect] = useState(true);
+  const [skipWatermarks, setSkipWatermarks] = useState(true);
+  const [retranslatingIdx, setRetranslatingIdx] = useState<number | null>(null);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -99,13 +104,33 @@ export function ImageTranslatorSection({
     setError(null);
     setLoading(true);
     try {
+      let bubbles: PreCropBubble[] = [];
+      if (smartBubbleDetect) {
+        try {
+          const img = new Image();
+          img.src = imageDataUrl;
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('Görsel okunamadı.'));
+          });
+          bubbles = detectSpeechBubblesForOcr(img, { maxBubbles: 24 });
+        } catch {
+          bubbles = [];
+        }
+      }
+
       const res = await fetch('/api/gemini/image-translate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...getApiConfigHeaders(),
+        },
         body: JSON.stringify({
           imageDataUrl,
           targetLang,
           style: defaultStyle,
+          skipWatermarks,
+          bubbles,
         }),
       });
       const data = await res.json();
@@ -140,6 +165,61 @@ export function ImageTranslatorSection({
     await navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 1400);
+  }
+
+  function updateBlock(idx: number, patch: Partial<ImageBlock>) {
+    setResult((prev) => {
+      if (!prev) return prev;
+      const nextBlocks = prev.blocks.map((b, i) => (i === idx ? { ...b, ...patch } : b));
+      return {
+        ...prev,
+        blocks: nextBlocks,
+        extractedText: nextBlocks.map((b) => b.original).join('\n'),
+        translatedText: nextBlocks.map((b) => b.translated).join('\n'),
+      };
+    });
+  }
+
+  function deleteBlock(idx: number) {
+    setResult((prev) => {
+      if (!prev) return prev;
+      const nextBlocks = prev.blocks.filter((_, i) => i !== idx);
+      return {
+        ...prev,
+        blocks: nextBlocks,
+        extractedText: nextBlocks.map((b) => b.original).join('\n'),
+        translatedText: nextBlocks.map((b) => b.translated).join('\n'),
+      };
+    });
+  }
+
+  async function retranslateBlock(idx: number) {
+    const srcText = result?.blocks[idx]?.original?.trim();
+    if (!srcText) return;
+    setRetranslatingIdx(idx);
+    try {
+      const res = await fetch('/api/gemini/translate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...getApiConfigHeaders(),
+        },
+        body: JSON.stringify({
+          text: srcText,
+          sourceLang: 'auto',
+          targetLang,
+          style: defaultStyle,
+          detailed: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Yeniden çeviri başarısız.');
+      updateBlock(idx, { translated: data.translation || srcText });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Yeniden çeviri başarısız.');
+    } finally {
+      setRetranslatingIdx(null);
+    }
   }
 
   return (
@@ -187,6 +267,26 @@ export function ImageTranslatorSection({
               </option>
             ))}
           </select>
+
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={smartBubbleDetect}
+              onChange={(e) => setSmartBubbleDetect(e.target.checked)}
+              className="accent-indigo-600"
+            />
+            Akıllı balon
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={skipWatermarks}
+              onChange={(e) => setSkipWatermarks(e.target.checked)}
+              className="accent-indigo-600"
+            />
+            Filigran atla
+          </label>
 
           <button
             type="button"
@@ -361,6 +461,132 @@ export function ImageTranslatorSection({
                   : 'Çeviriyi oluşturmak için "OCR ile Çevir" düğmesine tıklayın.'}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Per-Bubble Editor */}
+      {result && result.blocks.length > 0 && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] p-5 space-y-3">
+          <div className="text-sm font-semibold text-slate-900 dark:text-white">
+            Konuşma Kutucukları ({result.blocks.length}) — Anında Düzenleyin
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {result.blocks.map((b, idx) => {
+              const fontScale = Number((b.fontScale ?? 1).toFixed(2));
+              const maskPad = b.maskPadding ?? 0;
+              const bgOv = b.bgOverride || 'auto';
+              return (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                      Kutucuk #{idx + 1} {b.isBubble ? '· Balon' : '· Metin'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void retranslateBlock(idx)}
+                        disabled={retranslatingIdx === idx}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 disabled:opacity-50 cursor-pointer"
+                      >
+                        {retranslatingIdx === idx ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" />
+                        )}
+                        Yeniden Çevir
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteBlock(idx)}
+                        aria-label="Kutucuğu kaldır"
+                        className="inline-flex items-center rounded border border-rose-500/30 px-1.5 py-0.5 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={b.original}
+                    onChange={(e) => updateBlock(idx, { original: e.target.value })}
+                    className="w-full rounded-md border border-slate-200/80 dark:border-slate-800 bg-white/70 dark:bg-[#111522]/70 px-2.5 py-1 text-xs text-slate-600 dark:text-slate-300"
+                  />
+                  <textarea
+                    rows={2}
+                    value={b.translated}
+                    onChange={(e) => updateBlock(idx, { translated: e.target.value })}
+                    className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111522] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    <div className="inline-flex items-center rounded border border-slate-200 dark:border-slate-700 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateBlock(idx, { fontScale: Math.max(0.55, Number((fontScale - 0.1).toFixed(2))) })
+                        }
+                        className="px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        A-
+                      </button>
+                      <span className="px-1.5 py-0.5 border-x border-slate-200 dark:border-slate-700 font-mono">
+                        {Math.round(fontScale * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateBlock(idx, { fontScale: Math.min(1.75, Number((fontScale + 0.1).toFixed(2))) })
+                        }
+                        className="px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        A+
+                      </button>
+                    </div>
+                    <div className="inline-flex items-center rounded border border-slate-200 dark:border-slate-700 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => updateBlock(idx, { maskPadding: Math.max(-2, maskPad - 1) })}
+                        className="px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <span className="px-1.5 py-0.5 border-x border-slate-200 dark:border-slate-700">
+                        Temizle {maskPad >= 0 ? `+${maskPad}` : maskPad}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateBlock(idx, { maskPadding: Math.min(8, maskPad + 1) })}
+                        className="px-1.5 py-0.5 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                    <select
+                      value={bgOv}
+                      onChange={(e) =>
+                        updateBlock(idx, { bgOverride: e.target.value as 'auto' | '#ffffff' | '#111827' })
+                      }
+                      aria-label="Balon arka plan rengi"
+                      className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111522] px-1.5 py-0.5 text-[11px]"
+                    >
+                      <option value="auto">Renk: Oto</option>
+                      <option value="#ffffff">Renk: Beyaz</option>
+                      <option value="#111827">Renk: Siyah</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => updateBlock(idx, { forceRect: !b.forceRect })}
+                      className="rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 hover:border-indigo-500 cursor-pointer"
+                    >
+                      {b.forceRect ? 'Şekil: Kutu' : 'Şekil: Balon'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

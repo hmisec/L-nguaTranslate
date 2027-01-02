@@ -416,8 +416,16 @@ export async function geminiVisionOcrTranslate(
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
   const tgtLabel = getLangNameTr(targetLang);
-  const prompt = `Bu görseldeki tüm metin bloklarını, konuşma balonlarını, tabelaları veya etiketleri tespit et ve ${tgtLabel} diline (üslup: ${style || 'doğal'}) çevir.
-Her metin bölgesi için 0-1000 ölçeğinde [ymin, xmin, ymax, xmax] koordinatlarını, arka plan rengini (#hex), yazı rengini (#hex) ve konuşma balonu olup olmadığını (isBubble) döndür.
+  const prompt = `Bu bir çizgi roman, görsel roman (visual novel) veya fotoğraflı metin olabilir.
+Görseldeki konuşma balonları, düşünce balonları, bağırma balonları, anlatım kutuları, tabelalar ve etiketleri tespit et ve ${tgtLabel} diline (üslup: ${style || 'doğal'}, akıcı diyalog diliyle) çevir.
+
+Önemli kurallar:
+1. Her konuşma/düşünce balonunun içindeki TÜM satırları (kenarlara yakın kısa kelimeler dahil) tek bir "original" bloğunda eksiksiz birleştir; aynı balonu iki ayrı kutuya bölme.
+2. "box" koordinatları 0-1000 ölçeğinde [ymin, xmin, ymax, xmax] olarak balonun iç metin alanını ve kenardaki tüm harfleri eksiksiz kapsasın.
+3. Köşe filigranlarını, site adreslerini (.com/.net, Patreon, SubscribeStar, Fanbox, Gumroad), yayıncı/çizer logolarını ve imza metinlerini ATLAMA (bunları blocks dizisine ekleme).
+4. Büyük harfle yazılmış diyalogları doğal konuşma Türkçesi/hedef dili büyük-küçük harf kuralıyla çevir.
+5. Arka plan rengini (#hex), yazı rengini (#hex) ve konuşma/düşünce balonu olup olmadığını (isBubble) doğru belirt.
+
 Yalnızca şu JSON formatında yanıt ver:
 {
   "detectedLangCode": "en",
