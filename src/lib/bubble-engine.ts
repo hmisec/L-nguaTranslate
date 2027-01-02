@@ -482,13 +482,16 @@ export function detectSpeechBubblesForOcr(
     cctx.imageSmoothingQuality = 'high';
     cctx.drawImage(fullCanvas, fx0, fy0, fw, fh, padPx, padPx, Math.round(fw * upScale), Math.round(fh * upScale));
 
-    // Balon dışını beyaza temizle + yüksek kontrastlı gri tonlamaya çevir (PSM 6 doğruluğunu uçurur!)
+    // Balon dışını beyaza temizle + dış kenara yapışan bulut/çerçeve çizgilerini (scallop, kontur, yağmur) TAMAMEN sil
     const cropImg = cctx.getImageData(0, 0, cw, ch);
     const cd = cropImg.data;
     const rw = Math.round(fw * upScale);
     const rh = Math.round(fh * upScale);
+    const cropLen = rw * rh;
+    const insideArr = new Uint8Array(cropLen);
+    const lumArr = new Uint8Array(cropLen);
 
-    // Orijinal küçük maskeyi bir kez 1 piksel içeri doğru daraltma yapmadan kullanarak dış kenar artefaktlarını kes
+    // 1. Geçiş: Kaba interiorMask'i tam çözünürlüğe aktar (dış sahneyi beyazlat) ve parlaklık haritası çıkar
     for (let y = 0; y < rh; y++) {
       const origY = fy0 + y / upScale;
       const syFloat = (origY / nh) * sh;
@@ -497,6 +500,7 @@ export function detectSpeechBubblesForOcr(
         const origX = fx0 + x / upScale;
         const sxFloat = (origX / nw) * sw;
         const lx = Math.round(sxFloat) - (b.minX - 1);
+        const ci = y * rw + x;
 
         const inside =
           lx >= 0 &&
@@ -505,25 +509,119 @@ export function detectSpeechBubblesForOcr(
           ly < b.maskH &&
           b.interiorMask[ly * b.maskW + lx] === 1;
 
-        // Dış sahneyi temizle ama balon iç kenarındaki ince harfleri (ör. "THIS", "GER!") ASLA kesme
-        const p = ((padPx + y) * cw + (padPx + x)) * 4;
         if (!inside) {
+          insideArr[ci] = 0;
+          lumArr[ci] = 255;
+          continue;
+        }
+        insideArr[ci] = 1;
+        const p = ((padPx + y) * cw + (padPx + x)) * 4;
+        lumArr[ci] = Math.round(lumOf(cd[p], cd[p + 1], cd[p + 2]));
+      }
+    }
+
+    // 2. Geçiş: Dış sınıra (inside=0) temas eden veya çok yakın duran koyu/gri kenar piksellerinden BFS başlat.
+    //    Bulut/oval/düşünce balonu kenar çıkıntıları, siyah konturlar ve konuşma kuyruğu çizgileri
+    //    dış sınıra bağlı olduğu için %100 silinir; beyaz boşlukla ayrılan iç harfler ise ASLA bozulmaz.
+    const maxRimDist = Math.max(8, Math.round(Math.min(rw, rh) * 0.1));
+    const seedRimPx = Math.max(2, Math.round(upScale * 1.6));
+    const distFromOut = new Int16Array(cropLen);
+    distFromOut.fill(32000);
+    const outQueue = new Int32Array(cropLen);
+    let oqh = 0;
+    let oqt = 0;
+
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) {
+        const ci = y * rw + x;
+        if (
+          !insideArr[ci] ||
+          x === 0 ||
+          x === rw - 1 ||
+          y === 0 ||
+          y === rh - 1
+        ) {
+          distFromOut[ci] = 0;
+          outQueue[oqt++] = ci;
+        }
+      }
+    }
+    while (oqh < oqt) {
+      const ci = outQueue[oqh++];
+      const nd = distFromOut[ci] + 1;
+      if (nd > maxRimDist) continue;
+      const x = ci % rw;
+      const y = (ci - x) / rw;
+      if (x > 0 && distFromOut[ci - 1] > nd) {
+        distFromOut[ci - 1] = nd;
+        outQueue[oqt++] = ci - 1;
+      }
+      if (x < rw - 1 && distFromOut[ci + 1] > nd) {
+        distFromOut[ci + 1] = nd;
+        outQueue[oqt++] = ci + 1;
+      }
+      if (y > 0 && distFromOut[ci - rw] > nd) {
+        distFromOut[ci - rw] = nd;
+        outQueue[oqt++] = ci - rw;
+      }
+      if (y < rh - 1 && distFromOut[ci + rw] > nd) {
+        distFromOut[ci + rw] = nd;
+        outQueue[oqt++] = ci + rw;
+      }
+    }
+
+    // Dış halkadaki koyu kenar çizgilerini BFS ile temizle (beyaz boşluğa gelince durur!)
+    const eraseBorder = new Uint8Array(cropLen);
+    const bq = new Int32Array(cropLen);
+    let bqh = 0;
+    let bqt = 0;
+    for (let ci = 0; ci < cropLen; ci++) {
+      if (insideArr[ci] && distFromOut[ci] <= seedRimPx && lumArr[ci] < 212) {
+        eraseBorder[ci] = 1;
+        bq[bqt++] = ci;
+      }
+    }
+    while (bqh < bqt) {
+      const ci = bq[bqh++];
+      const x = ci % rw;
+      const y = (ci - x) / rw;
+      const tryPush = (ni: number) => {
+        if (
+          insideArr[ni] &&
+          !eraseBorder[ni] &&
+          distFromOut[ni] <= maxRimDist &&
+          lumArr[ni] < 208
+        ) {
+          eraseBorder[ni] = 1;
+          bq[bqt++] = ni;
+        }
+      };
+      if (x > 0) tryPush(ci - 1);
+      if (x < rw - 1) tryPush(ci + 1);
+      if (y > 0) tryPush(ci - rw);
+      if (y < rh - 1) tryPush(ci + rw);
+    }
+
+    // 3. Geçiş: Temizlenmiş siyah-beyaz yüksek kontrastlı pikselleri tuvale yaz
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) {
+        const ci = y * rw + x;
+        const p = ((padPx + y) * cw + (padPx + x)) * 4;
+        if (!insideArr[ci] || eraseBorder[ci] || distFromOut[ci] <= 1) {
           cd[p] = 255;
           cd[p + 1] = 255;
           cd[p + 2] = 255;
           cd[p + 3] = 255;
           continue;
         }
-
-        // Yumuşak gri tonlama + kontrast germe (eğik/ince çizgi roman harflerini bozmadan keskinleştirir)
-        const gVal = lumOf(cd[p], cd[p + 1], cd[p + 2]);
+        const gVal = lumArr[ci];
         let enhanced: number;
-        if (gVal >= 218) {
+        if (gVal >= 208) {
           enhanced = 255;
-        } else if (gVal <= 62) {
+        } else if (gVal <= 72) {
           enhanced = 0;
         } else {
-          enhanced = Math.round(((gVal - 62) / (218 - 62)) * 255);
+          enhanced = Math.round(((gVal - 72) / (208 - 72)) * 255);
         }
         cd[p] = enhanced;
         cd[p + 1] = enhanced;

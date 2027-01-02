@@ -677,8 +677,8 @@ async function runLocalOcr(
     const { data } = await worker.recognize(imageBuffer, {}, { blocks: true, text: true });
     const lines: RawOcrLine[] = [];
 
-    const minWordConf = isBubbleCrop ? 0 : 42;
-    const minLineConf = isBubbleCrop ? 18 : 58;
+    const minWordConf = isBubbleCrop ? 36 : 42;
+    const minLineConf = isBubbleCrop ? 36 : 58;
 
     if (Array.isArray(data.blocks)) {
       for (const block of data.blocks) {
@@ -690,12 +690,22 @@ async function runLocalOcr(
               const rawW = String(w.text || '').trim().replace(/\|/g, 'I');
               const stripped = rawW.replace(OCR_EDGE_GARBAGE_RE, '');
               if (!stripped) return false;
-              if (!isBubbleCrop && Number(w.confidence || 0) < minWordConf) return false;
+              const conf = Number(w.confidence || 0);
+              if (conf < minWordConf) return false;
               const letters = countOcrLetters(stripped);
               const digits = (stripped.match(/[0-9]/g) || []).length;
               if (letters === 0 && digits === 0) return false;
-              if ((letters + digits) / stripped.length < (isBubbleCrop ? 0.35 : 0.6)) return false;
-              if (stripped.length === 1 && !/^[aAiIoO0-9]$/.test(stripped) && !isBubbleCrop) return false;
+              if ((letters + digits) / stripped.length < (isBubbleCrop ? 0.55 : 0.6)) return false;
+              if (isBubbleCrop) {
+                const alphaOnly = stripped.replace(/[^a-zA-Z\u00C0-\u024F]/g, '');
+                const hasVowel = /[aeiouyAEIOUY\u00C0-\u024F]/.test(alphaOnly);
+                if (conf < 58 && alphaOnly.length <= 2 && !hasVowel) return false;
+                if (conf < 68 && digits > 0 && letters > 0) return false;
+                if (conf < 72 && /^[0-9]+$/.test(stripped) && stripped.length <= 2) return false;
+                if (stripped.length === 1 && !/^[aAiIoO0-9]$/.test(stripped) && conf < 72) return false;
+              } else if (stripped.length === 1 && !/^[aAiIoO0-9]$/.test(stripped)) {
+                return false;
+              }
               return true;
             });
             if (rawWords.length > 0 && goodWords.length === 0) continue;
@@ -738,11 +748,14 @@ async function runLocalOcr(
       }
     }
 
+    const hasBlocks = Array.isArray(data.blocks) && data.blocks.length > 0;
     const joined = isBubbleCrop
       ? cleanComicOcrText(
           lines.length > 0
             ? lines.map((l) => l.text).join(' ')
-            : String(data.text || '').replace(/\|/g, 'I')
+            : hasBlocks
+              ? ''
+              : String(data.text || '').replace(/\|/g, 'I')
         )
       : lines.map((l) => l.text).join('\n');
 

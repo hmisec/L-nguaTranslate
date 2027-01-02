@@ -419,30 +419,115 @@
 
       const cropImg = cctx.getImageData(0, 0, cw, ch);
       const cd = cropImg.data;
+      const cropLen = rw * rh;
+      const insideArr = new Uint8Array(cropLen);
+      const lumArr = new Uint8Array(cropLen);
+
       for (let y = 0; y < rh; y++) {
         const origY = fy0 + y / upScale;
         const ly = Math.round((origY / nh) * sh) - (b.minY - 1);
         for (let x = 0; x < rw; x++) {
           const origX = fx0 + x / upScale;
           const lx = Math.round((origX / nw) * sw) - (b.minX - 1);
+          const ci = y * rw + x;
           const inside =
             lx >= 0 &&
             lx < b.maskW &&
             ly >= 0 &&
             ly < b.maskH &&
             b.interiorMask[ly * b.maskW + lx] === 1;
-
-          const p = ((padPx + y) * cw + (padPx + x)) * 4;
           if (!inside) {
+            insideArr[ci] = 0;
+            lumArr[ci] = 255;
+            continue;
+          }
+          insideArr[ci] = 1;
+          const p = ((padPx + y) * cw + (padPx + x)) * 4;
+          lumArr[ci] = Math.round(lumOf(cd[p], cd[p + 1], cd[p + 2]));
+        }
+      }
+
+      const maxRimDist = Math.max(8, Math.round(Math.min(rw, rh) * 0.1));
+      const seedRimPx = Math.max(2, Math.round(upScale * 1.6));
+      const distFromOut = new Int16Array(cropLen);
+      distFromOut.fill(32000);
+      const outQueue = new Int32Array(cropLen);
+      let oqh = 0;
+      let oqt = 0;
+
+      for (let y = 0; y < rh; y++) {
+        for (let x = 0; x < rw; x++) {
+          const ci = y * rw + x;
+          if (!insideArr[ci] || x === 0 || x === rw - 1 || y === 0 || y === rh - 1) {
+            distFromOut[ci] = 0;
+            outQueue[oqt++] = ci;
+          }
+        }
+      }
+      while (oqh < oqt) {
+        const ci = outQueue[oqh++];
+        const nd = distFromOut[ci] + 1;
+        if (nd > maxRimDist) continue;
+        const x = ci % rw;
+        const y = (ci - x) / rw;
+        if (x > 0 && distFromOut[ci - 1] > nd) {
+          distFromOut[ci - 1] = nd;
+          outQueue[oqt++] = ci - 1;
+        }
+        if (x < rw - 1 && distFromOut[ci + 1] > nd) {
+          distFromOut[ci + 1] = nd;
+          outQueue[oqt++] = ci + 1;
+        }
+        if (y > 0 && distFromOut[ci - rw] > nd) {
+          distFromOut[ci - rw] = nd;
+          outQueue[oqt++] = ci - rw;
+        }
+        if (y < rh - 1 && distFromOut[ci + rw] > nd) {
+          distFromOut[ci + rw] = nd;
+          outQueue[oqt++] = ci + rw;
+        }
+      }
+
+      const eraseBorder = new Uint8Array(cropLen);
+      const bq = new Int32Array(cropLen);
+      let bqh = 0;
+      let bqt = 0;
+      for (let ci = 0; ci < cropLen; ci++) {
+        if (insideArr[ci] && distFromOut[ci] <= seedRimPx && lumArr[ci] < 212) {
+          eraseBorder[ci] = 1;
+          bq[bqt++] = ci;
+        }
+      }
+      while (bqh < bqt) {
+        const ci = bq[bqh++];
+        const x = ci % rw;
+        const y = (ci - x) / rw;
+        const tryPush = (ni) => {
+          if (insideArr[ni] && !eraseBorder[ni] && distFromOut[ni] <= maxRimDist && lumArr[ni] < 208) {
+            eraseBorder[ni] = 1;
+            bq[bqt++] = ni;
+          }
+        };
+        if (x > 0) tryPush(ci - 1);
+        if (x < rw - 1) tryPush(ci + 1);
+        if (y > 0) tryPush(ci - rw);
+        if (y < rh - 1) tryPush(ci + rw);
+      }
+
+      for (let y = 0; y < rh; y++) {
+        for (let x = 0; x < rw; x++) {
+          const ci = y * rw + x;
+          const p = ((padPx + y) * cw + (padPx + x)) * 4;
+          if (!insideArr[ci] || eraseBorder[ci] || distFromOut[ci] <= 1) {
             cd[p] = 255;
             cd[p + 1] = 255;
             cd[p + 2] = 255;
             cd[p + 3] = 255;
             continue;
           }
-          const gVal = lumOf(cd[p], cd[p + 1], cd[p + 2]);
+          const gVal = lumArr[ci];
           const enhanced =
-            gVal >= 218 ? 255 : gVal <= 62 ? 0 : Math.round(((gVal - 62) / (218 - 62)) * 255);
+            gVal >= 208 ? 255 : gVal <= 72 ? 0 : Math.round(((gVal - 72) / (208 - 72)) * 255);
           cd[p] = enhanced;
           cd[p + 1] = enhanced;
           cd[p + 2] = enhanced;

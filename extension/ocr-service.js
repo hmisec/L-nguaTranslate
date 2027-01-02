@@ -463,29 +463,56 @@
         }
         try {
           const { data } = await worker.recognize(cropDataUrl, {}, { blocks: true, text: true });
+          const isValidBubbleWord = (w) => {
+            const raw = String((w && w.text) || '').trim().replace(/\|/g, 'I').replace(GARBAGE_EDGE_RE, '');
+            if (!raw) return '';
+            const conf = Number((w && w.confidence) || 0);
+            const letters = countLetters(raw);
+            const digits = (raw.match(/[0-9]/g) || []).length;
+            const alphaOnly = raw.replace(/[^a-zA-Z\u00C0-\u024F]/g, '');
+            const hasVowel = /[aeiouyAEIOUY\u00C0-\u024F]/.test(alphaOnly);
+            if (letters === 0 && digits === 0) return '';
+            if ((letters + digits) / raw.length < 0.55) return '';
+            // Kenar kıvrımlarından kaynaklanan düşük güvenli gürültü kelimelerini ele ("Te", "tt", "od", "1s", "bh", "7\"", "Fn")
+            if (conf < 36) return '';
+            if (conf < 58 && alphaOnly.length <= 2 && !hasVowel) return '';
+            if (conf < 68 && digits > 0 && letters > 0) return '';
+            if (conf < 72 && /^[0-9]+$/.test(raw) && raw.length <= 2) return '';
+            if (raw.length === 1 && !/^[aAiIoO0-9]$/.test(raw) && conf < 72) return '';
+            return raw;
+          };
+
           const rawParts = [];
           if (data && Array.isArray(data.blocks)) {
             for (const block of data.blocks) {
               for (const para of block.paragraphs || []) {
                 for (const line of para.lines || []) {
+                  const lineConf = Number((line && line.confidence) || 0);
                   const words = Array.isArray(line.words) ? line.words : [];
                   if (words.length > 0) {
-                    const kept = words
-                      .map((w) => String((w && w.text) || '').trim().replace(/\|/g, 'I').replace(GARBAGE_EDGE_RE, ''))
-                      .filter((t) => t && (countLetters(t) > 0 || /[0-9]/.test(t)));
-                    if (kept.length > 0) rawParts.push(kept.join(' '));
-                  } else if (line.text) {
+                    const kept = words.map(isValidBubbleWord).filter(Boolean);
+                    if (kept.length > 0) {
+                      const avgConf =
+                        words.reduce((s, w) => s + Number((w && w.confidence) || 0), 0) / words.length;
+                      if (avgConf >= 34 || kept.some((k) => countLetters(k) >= 3)) {
+                        rawParts.push(kept.join(' '));
+                      }
+                    }
+                  } else if (line.text && lineConf >= 38) {
                     const t = String(line.text).replace(/\|/g, 'I').replace(GARBAGE_EDGE_RE, '').trim();
-                    if (t && countLetters(t) > 0) rawParts.push(t);
+                    if (t && countLetters(t) >= 2) rawParts.push(t);
                   }
                 }
               }
             }
           }
+          const hasBlocks = data && Array.isArray(data.blocks) && data.blocks.length > 0;
           const joined =
             rawParts.length > 0
               ? rawParts.join(' ')
-              : String((data && data.text) || '').replace(/\|/g, 'I');
+              : hasBlocks
+                ? ''
+                : String((data && data.text) || '').replace(/\|/g, 'I');
           return {
             text: root.LinguaBubbleEngine
               ? root.LinguaBubbleEngine.cleanComicOcrText(joined)
