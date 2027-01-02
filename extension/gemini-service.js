@@ -215,12 +215,107 @@
       proxyUrl: (s.proxyUrl || '').trim(),
       targetLang: s.targetLang || 'tr',
       style: s.style || 'dogal',
+      novelMode: s.novelMode !== false,
+      aiTone: s.aiTone || 'cizgi-roman-konusma',
+      contextCorrection: Boolean(s.contextCorrection),
+      customGlossaryPrompt: String(s.customGlossaryPrompt || '').slice(0, 600),
       saveHistory: s.saveHistory !== false,
       showFloatingButton: s.showFloatingButton !== false,
       showImageOverlayButton: s.showImageOverlayButton !== false,
       privacyLocalOnlyWarning: s.privacyLocalOnlyWarning !== false,
       theme: s.theme || 'dark',
     };
+  }
+
+  const AI_TONE_INSTRUCTIONS = {
+    'cizgi-roman-konusma':
+      'Canlı, doğal, akıcı çizgi roman ve webtoon konuşma dili kullan. Balonlara sığacak kadar öz ve vurucu yaz; kelimesi kelimesine çeviri kokusundan tamamen kaçın.',
+    'edebi-roman':
+      'Zengin, akıcı ve edebi roman üslubu kullan. Cümle ritmini, mecazları ve anlatım derinliğini doğal Türkçe ile koru.',
+    'gergin-aksiyon':
+      'Kısa, tempolu, gerilimli ve vurucu diyaloglar yaz. Panik, aciliyet ve çatışma duygusunu hissettir.',
+    'romantik-duygusal':
+      'Sıcak, duygusal ve incelikli bir anlatım kullan. Karakterler arası yakınlığı ve duygu tonunu doğal aktar.',
+    'mizahi-samimi':
+      'Esprili, sıcak ve samimi günlük konuşma dili kullan. Şakaları ve sataşmaları Türkçede gerçekten komik olacak şekilde yerelleştir.',
+    'dogal-diyalog':
+      'Sade, modern ve gerçek insanların gündelik hayatta kuracağı doğal cümleler kullan.',
+  };
+
+  function buildNovelStylePrompt(style, cfg) {
+    const toneKey = (cfg && cfg.aiTone) || 'cizgi-roman-konusma';
+    const toneHint = AI_TONE_INSTRUCTIONS[toneKey] || AI_TONE_INSTRUCTIONS['dogal-diyalog'];
+    const parts = [
+      `Hedef dil üslubu: ${style || 'dogal'}.`,
+      `Diyalog / Roman Tonu: ${toneHint}`,
+    ];
+    if (!cfg || cfg.novelMode !== false) {
+      parts.push(
+        'Roman/Çizgi Roman Kuralları: Özel karakter isimlerini (ör. Marty, Victoria vb.) asla çevirme ve baş harflerini her zaman büyük yaz. Tek başına kalmış OCR artıklarını ("Rd", "1", "Ee id", "ha \\"", rastgele harfler) temizle.'
+      );
+    }
+    const custom = cfg && cfg.customGlossaryPrompt ? String(cfg.customGlossaryPrompt).trim() : '';
+    if (custom) {
+      parts.push(`Kullanıcı Karakter / Terim Notu: ${custom.slice(0, 600)}`);
+    }
+    return parts.join('\n');
+  }
+
+  async function refineNovelBatch(originals, draftTranslations, targetLang, sourceLang, style, cfgOverride) {
+    if (!Array.isArray(originals) || originals.length === 0) return originals;
+    const cfg = cfgOverride || (await getConfig());
+    const slots =
+      root.LinguaRouter && typeof root.LinguaRouter.getAvailableGeminiOcrKeys === 'function'
+        ? await root.LinguaRouter.getAvailableGeminiOcrKeys()
+        : cfg.apiKey
+          ? [{ key: cfg.apiKey, slotId: 'gemini:0', index: 1, total: 1 }]
+          : [];
+    if (slots.length === 0) return draftTranslations;
+
+    const payload = originals.map((orig, i) => ({
+      i,
+      ocr: String(orig || '').trim(),
+      taslak: String((draftTranslations && draftTranslations[i]) || '').trim(),
+    }));
+
+    const prompt = `Aşağıda aynı çizgi roman sayfasına veya romana ait konuşma balonları sırayla verilmiştir.
+Kaynak dil ipucu: ${sourceLang || 'auto'}
+Hedef dil: ${targetLang || 'tr'}
+${buildNovelStylePrompt(style, cfg)}
+
+GÖREVİN:
+1. "ocr" alanındaki bozuk OCR hatalarını bağlamdan çöz ("tay"->"sit", "hip"->"ship", "T"->"I", baş/son çöpleri vb.).
+2. Tüm balonları birlikte okuyarak "taslak" çevirideki robotik hataları tamamen düzelt ve karakterlerin doğal konuşma diline dönüştür.
+3. Tam olarak ${originals.length} öğelik JSON döndür.
+
+Girdi:
+${JSON.stringify(payload, null, 2)}
+
+Sadece geçerli JSON döndür:
+{ "translations": ["...", "..."] }`;
+
+    for (const slot of slots) {
+      try {
+        const raw = await generate({
+          systemInstruction:
+            'Sen profesyonel bir roman ve çizgi roman yerelleştirme editörüsün. Bozuk OCR ve ham makine çevirisini kusursuz, doğal hedef dil diyaloglarına dönüştürürsün. Yalnızca JSON döndür.',
+          parts: [{ text: prompt }],
+          responseMimeType: 'application/json',
+          fastMode: true,
+          apiKeyOverride: slot.key,
+          noRetryOnQuota: true,
+        });
+        const parsed = safeParseJson(raw);
+        if (Array.isArray(parsed.translations) && parsed.translations.length === originals.length) {
+          return parsed.translations.map((t, i) => String(t || draftTranslations[i] || originals[i]).trim());
+        }
+      } catch (err) {
+        if (root.LinguaRouter && typeof root.LinguaRouter.markCooldown === 'function') {
+          await root.LinguaRouter.markCooldown(slot.slotId, err);
+        }
+      }
+    }
+    return draftTranslations;
   }
 
   function mapErrorMessage(status, rawText) {
@@ -416,8 +511,11 @@
 
   root.LinguaGemini = {
     DEFAULT_MODEL,
+    AI_TONE_INSTRUCTIONS,
     parseKeyList,
     getConfig,
+    buildNovelStylePrompt,
+    refineNovelBatch,
     saveEncryptedApiKey,
     getEncryptedKeyMeta,
     getDecryptedApiKey,

@@ -20,6 +20,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AI_TONE_OPTIONS,
+  AiTone,
   HistoryItem,
   ImageBlock,
   LANGUAGES,
@@ -29,7 +31,9 @@ import {
   fileToDataUrl,
   getApiConfigHeaders,
   getLanguageName,
+  loadApiConfig,
   renderTranslatedImageToBlob,
+  saveApiConfig,
 } from '../lib/languages';
 import { detectSpeechBubblesForOcr, type PreCropBubble } from '../lib/bubble-engine';
 
@@ -144,9 +148,16 @@ export function BatchImageTranslatorSection({
   const [autoSaveOnDone, setAutoSaveOnDone] = useState(false);
   const [createReportFile, setCreateReportFile] = useState(true);
   const [useAiVision, setUseAiVision] = useState(false);
+  const [contextCorrection, setContextCorrection] = useState<boolean>(() =>
+    Boolean(loadApiConfig().contextCorrection)
+  );
+  const [aiTone, setAiTone] = useState<AiTone>(
+    () => (loadApiConfig().aiTone as AiTone) || 'cizgi-roman-konusma'
+  );
   const [smartBubbleDetect, setSmartBubbleDetect] = useState(true);
   const [skipWatermarks, setSkipWatermarks] = useState(true);
   const [retranslatingBlockIdx, setRetranslatingBlockIdx] = useState<number | null>(null);
+  const [refiningModal, setRefiningModal] = useState(false);
   const dataUrlCacheRef = useRef<Map<string, string>>(new Map());
 
   const [desktopOutputDir, setDesktopOutputDir] = useState<string>(() => {
@@ -540,6 +551,54 @@ export function BatchImageTranslatorSection({
       setErrorBanner(err instanceof Error ? err.message : 'Yeniden çeviri başarısız.');
     } finally {
       setRetranslatingBlockIdx(null);
+    }
+  }
+
+  function handleToggleContextCorrection(checked: boolean) {
+    setContextCorrection(checked);
+    const current = loadApiConfig();
+    saveApiConfig({ ...current, contextCorrection: checked });
+  }
+
+  function handleChangeAiTone(nextTone: AiTone) {
+    setAiTone(nextTone);
+    const current = loadApiConfig();
+    saveApiConfig({ ...current, aiTone: nextTone });
+  }
+
+  async function handleRefineModalItem(item: BatchPhotoItem) {
+    if (!item.blocks || item.blocks.length === 0) return;
+    setRefiningModal(true);
+    setErrorBanner(null);
+    try {
+      const cfg = { ...loadApiConfig(), aiTone, contextCorrection: true };
+      const res = await fetch('/api/ai/refine-dialogue', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...getApiConfigHeaders(),
+        },
+        body: JSON.stringify({
+          originals: item.blocks.map((b) => b.original),
+          draftTranslations: item.blocks.map((b) => b.translated),
+          targetLang,
+          sourceLang: 'auto',
+          style,
+          apiConfig: cfg,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'AI düzeltme başarısız.');
+      const nextTranslations: string[] = Array.isArray(data.translations) ? data.translations : [];
+      const updatedBlocks = item.blocks.map((b, i) => ({
+        ...b,
+        translated: nextTranslations[i] && nextTranslations[i].trim() ? nextTranslations[i] : b.translated,
+      }));
+      await applyUpdatedBlocks(item, updatedBlocks);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'AI düzeltme başarısız.');
+    } finally {
+      setRefiningModal(false);
     }
   }
 
@@ -1029,6 +1088,30 @@ export function BatchImageTranslatorSection({
             <Sparkles className="h-3.5 w-3.5 text-amber-500" />
             AI Vision OCR (İsteğe bağlı)
           </label>
+
+          <label className="inline-flex items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={contextCorrection}
+              onChange={(e) => handleToggleContextCorrection(e.target.checked)}
+              className="accent-indigo-600"
+            />
+            <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+            AI Bağlam &amp; OCR Düzeltme
+          </label>
+
+          <select
+            value={aiTone}
+            onChange={(e) => handleChangeAiTone(e.target.value as AiTone)}
+            aria-label="Diyalog tonu"
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+          >
+            {AI_TONE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                Ton: {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Action buttons */}
@@ -1368,8 +1451,21 @@ export function BatchImageTranslatorSection({
               </div>
 
               <div className="space-y-3 overflow-y-auto max-h-[68vh] pr-1">
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Algılanan Konuşma Kutucukları ({previewItem.blocks?.length || 0}) — Anında Düzenleyin
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Algılanan Konuşma Kutucukları ({previewItem.blocks?.length || 0}) — Anında Düzenleyin
+                  </div>
+                  {(previewItem.blocks?.length || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRefineModalItem(previewItem)}
+                      disabled={refiningModal}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                    >
+                      {refiningModal ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                      {refiningModal ? 'Düzeltiliyor...' : 'AI ile Düzelt'}
+                    </button>
+                  )}
                 </div>
                 {(previewItem.blocks || []).length === 0 ? (
                   <div className="rounded-lg border border-dashed border-slate-300 dark:border-slate-700 p-4 text-xs text-slate-500 dark:text-slate-400">

@@ -67,7 +67,28 @@ export interface RuntimeApiConfig {
   libreKey?: string;
   lingvaUrl?: string;
   allowCloudFallback?: boolean;
+  novelMode?: boolean;
+  aiTone?: AiTone;
+  contextCorrection?: boolean;
+  customGlossaryPrompt?: string;
 }
+
+export type AiTone =
+  | 'cizgi-roman-konusma'
+  | 'edebi-roman'
+  | 'gergin-aksiyon'
+  | 'romantik-duygusal'
+  | 'mizahi-samimi'
+  | 'dogal-diyalog';
+
+export const AI_TONE_OPTIONS: Array<{ id: AiTone; label: string; hint: string }> = [
+  { id: 'cizgi-roman-konusma', label: 'Çizgi Roman Konuşma Dili', hint: 'Canlı, kısa ve balon uyumlu' },
+  { id: 'edebi-roman', label: 'Edebi Roman', hint: 'Zengin, akıcı ve edebi üslup' },
+  { id: 'gergin-aksiyon', label: 'Gergin / Aksiyon', hint: 'Kısa, tempolu ve vurucu' },
+  { id: 'romantik-duygusal', label: 'Romantik / Duygusal', hint: 'Sıcak ve ince anlatım' },
+  { id: 'mizahi-samimi', label: 'Mizahi / Samimi', hint: 'Esprili ve günlük konuşma' },
+  { id: 'dogal-diyalog', label: 'Doğal Diyalog', hint: 'Sade ve modern Türkçe' },
+];
 
 export interface DynamicLibreLanguage {
   code: string;
@@ -88,6 +109,10 @@ export function loadApiConfig(): RuntimeApiConfig {
         preferredEngine: parsed.preferredEngine || 'libretranslate',
         libreUrl: parsed.libreUrl || DEFAULT_LOCAL_LIBRE_URL,
         allowCloudFallback: typeof parsed.allowCloudFallback === 'boolean' ? parsed.allowCloudFallback : false,
+        novelMode: typeof parsed.novelMode === 'boolean' ? parsed.novelMode : true,
+        aiTone: parsed.aiTone || 'cizgi-roman-konusma',
+        contextCorrection: typeof parsed.contextCorrection === 'boolean' ? parsed.contextCorrection : false,
+        customGlossaryPrompt: parsed.customGlossaryPrompt || '',
         ...parsed,
       };
     }
@@ -98,6 +123,10 @@ export function loadApiConfig(): RuntimeApiConfig {
     preferredEngine: 'libretranslate',
     libreUrl: DEFAULT_LOCAL_LIBRE_URL,
     allowCloudFallback: false,
+    novelMode: true,
+    aiTone: 'cizgi-roman-konusma',
+    contextCorrection: false,
+    customGlossaryPrompt: '',
   };
 }
 
@@ -467,10 +496,10 @@ export function drawTranslatedOverlay(
     const tw = Math.min(w - tx, Math.max(24, ((textBox[3] - textBox[1]) / 1000) * w));
     const th = Math.min(h - ty, Math.max(18, ((textBox[2] - textBox[0]) / 1000) * h));
 
-    const padX = isBubble ? Math.max(4, tw * 0.04) : Math.max(3, tw * 0.03);
-    const padY = isBubble ? Math.max(3, th * 0.04) : Math.max(2, th * 0.03);
-    const innerW = Math.max(16, tw - padX * 2);
-    const innerH = Math.max(14, th - padY * 2);
+    const padX = isBubble ? Math.max(3, tw * 0.025) : Math.max(3, tw * 0.03);
+    const padY = isBubble ? Math.max(3, th * 0.035) : Math.max(2, th * 0.03);
+    const innerW = Math.max(18, tw - padX * 2);
+    const innerH = Math.max(16, th - padY * 2);
 
     const text = String(b.translated || b.original || '').trim();
     const scaleFactor = clampNum(b.fontScale ?? 1, 0.5, 1.8);

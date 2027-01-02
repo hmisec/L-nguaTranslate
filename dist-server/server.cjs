@@ -573,6 +573,50 @@ syncRouter.delete("/api/history", requireAuth, async (req, res) => {
 
 // server-providers.ts
 var import_genai = require("@google/genai");
+var AI_TONE_INSTRUCTIONS = {
+  "cizgi-roman-konusma": {
+    label: "\xC7izgi Roman Konu\u015Fma Dili",
+    prompt: "\xC7izgi roman ve g\xF6rsel roman diyaloglar\u0131na uygun, k\u0131sa, ak\u0131c\u0131, canl\u0131 ve do\u011Fal g\xFCnl\xFCk konu\u015Fma dili kullan. Balon i\xE7inde rahat okunan do\u011Fal c\xFCmleler kur; kelimesi kelimesine robotik \xE7eviri yapma."
+  },
+  "edebi-roman": {
+    label: "Edebi Roman",
+    prompt: "Profesyonel edebi roman \xE7evirmeni gibi yaz. Zengin ama do\u011Fal bir T\xFCrk\xE7e, do\u011Fru devrik/kurall\u0131 c\xFCmle ritmi, deyimlerin k\xFClt\xFCrel kar\u015F\u0131l\u0131klar\u0131 ve kusursuz noktalama kullan."
+  },
+  "gergin-aksiyon": {
+    label: "Gergin / Aksiyon",
+    prompt: "Aciliyet, gerilim ve korku/heyecan hissini koruyan k\u0131sa, vurucu, nefes nefese do\u011Fal replikler yaz. Gereksiz uzatmalardan ka\xE7\u0131n."
+  },
+  "romantik-duygusal": {
+    label: "Romantik / Duygusal",
+    prompt: "S\u0131cak, duygusal derinli\u011Fi olan, yapay durmayan ak\u0131c\u0131 ve samimi replikler olu\u015Ftur."
+  },
+  "mizahi-samimi": {
+    label: "Mizahi / Samimi",
+    prompt: "Esprili, do\u011Fal ve g\xFCnl\xFCk konu\u015Fmaya yak\u0131n; \u015Fakalar\u0131n ve i\u011Fnelemelerin ruhunu hedef dile uyarlayan samimi bir \xFCslup kullan."
+  },
+  "dogal-diyalog": {
+    label: "Do\u011Fal Diyalog",
+    prompt: "Sade, modern ve ger\xE7ek insanlar\u0131n konu\u015Faca\u011F\u0131 gibi ak\u0131c\u0131 diyalog dili kullan. Kal\u0131p \xE7eviri kokusunu tamamen temizle."
+  }
+};
+function buildNovelStylePrompt(style = "dogal", apiConfig) {
+  const toneKey = String(apiConfig?.aiTone || (apiConfig?.novelMode ? "cizgi-roman-konusma" : "")).trim();
+  const tone = AI_TONE_INSTRUCTIONS[toneKey];
+  const parts = [];
+  if (apiConfig?.novelMode) {
+    parts.push("Roman ve \xE7izgi roman diyalog modu A\xC7IK: deyimleri, duygu tonunu ve konu\u015Fmac\u0131 do\u011Fall\u0131\u011F\u0131n\u0131 koru.");
+  }
+  if (tone) {
+    parts.push(`Ton (${tone.label}): ${tone.prompt}`);
+  } else if (style) {
+    parts.push(`\xDCslup: ${style}.`);
+  }
+  const glossary = String(apiConfig?.customGlossaryPrompt || "").trim().slice(0, 600);
+  if (glossary) {
+    parts.push(`\xD6zel karakter/terim/\xFCslup notu: ${glossary}`);
+  }
+  return parts.join("\n");
+}
 var ProviderApiError = class extends Error {
   constructor(status, message) {
     super(message);
@@ -857,44 +901,44 @@ ${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
     clearTimeout(timer);
   }
 }
-var GEMINI_TEXT_MODEL = "gemini-2.5-flash";
+var GEMINI_TEXT_MODEL = "gemini-helium";
 var GEMINI_FALLBACK_MODEL = "gemini-helium";
-async function geminiTranslateBatch(items, targetLang, sourceLang, style, apiKey) {
+async function geminiTranslateBatch(items, targetLang, sourceLang, style, apiKey, apiConfig) {
   const client = new import_genai.GoogleGenAI({
     apiKey,
     httpOptions: { headers: { "User-Agent": "aistudio-build" } }
   });
   const tgtLabel = getLangNameTr(targetLang);
   const srcLabel = sourceLang && sourceLang !== "auto" ? getLangNameTr(sourceLang) : "otomatik alg\u0131lanan dil";
-  const prompt = `A\u015Fa\u011F\u0131daki JSON dizisindeki her metni ${srcLabel} dilinden ${tgtLabel} diline \xE7evir (\xFCslup: ${style || "do\u011Fal"}).
-\xC7izgi roman/diyalog ifadelerini do\u011Fal ve deyimlerine uygun \xE7evir; a\xE7\u0131klama ekleme.
-Sadece \u015Fu JSON format\u0131nda yan\u0131t ver:
+  const novelGuide = buildNovelStylePrompt(style, apiConfig);
+  const prompt = `A\u015Fa\u011F\u0131daki JSON dizisindeki t\xFCm replikleri/paragraflar\u0131 bir SAHNE B\xDCT\xDCN\xDC olarak de\u011Ferlendirerek ${srcLabel} dilinden ${tgtLabel} diline \xE7evir.
+${novelGuide}
+Konu\u015Fmac\u0131lar aras\u0131 tutarl\u0131l\u0131\u011F\u0131, \xF6zel isimlerin do\u011Fru b\xFCy\xFCk harf kullan\u0131m\u0131n\u0131 ve do\u011Fal T\xFCrk\xE7e karakterleri (\xE7, \u011F, \u0131, \u0130, \xF6, \u015F, \xFC) koru.
+Yaln\u0131zca ge\xE7erli JSON d\xF6nd\xFCr:
 {"detectedLangCode":"en","translations":["\xE7eviri 1"]}
 
-Girdi:
+Girdi (dizi uzunlu\u011Fu: ${items.length}):
 ${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
-  let raw = "";
-  try {
-    const resp = await client.models.generateContent({
-      model: GEMINI_TEXT_MODEL,
-      contents: prompt,
-      config: {
-        systemInstruction: "Profesyonel \xE7evirmensin. Yaln\u0131zca ge\xE7erli JSON d\xF6nd\xFCr.",
-        responseMimeType: "application/json",
-        temperature: 0.2
-      }
-    });
-    raw = String(resp.text || "");
-  } catch {
-    const interaction = await client.interactions.create({
-      model: GEMINI_FALLBACK_MODEL,
-      system_instruction: "Profesyonel \xE7evirmensin. Yaln\u0131zca ge\xE7erli JSON d\xF6nd\xFCr.",
-      input: prompt,
-      store: false
-    });
-    raw = String(interaction.output_text || "");
-  }
-  const clean = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const schema = {
+    type: "object",
+    properties: {
+      detectedLangCode: { type: "string" },
+      translations: { type: "array", items: { type: "string" } }
+    },
+    required: ["detectedLangCode", "translations"]
+  };
+  const interaction = await client.interactions.create({
+    model: GEMINI_TEXT_MODEL,
+    system_instruction: "Profesyonel roman, \xE7izgi roman ve diyalog \xE7evirmenisin. Yaln\u0131zca ge\xE7erli JSON d\xF6nd\xFCr.",
+    input: prompt,
+    response_format: {
+      type: "text",
+      mime_type: "application/json",
+      schema
+    },
+    store: false
+  });
+  const clean = String(interaction.output_text || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
   const parsed = JSON.parse(clean);
   if (!Array.isArray(parsed.translations) || parsed.translations.length !== items.length) {
     throw new Error("Gemini toplu \xE7eviri dizi uzunlu\u011Fu e\u015Fle\u015Fmedi.");
@@ -904,20 +948,77 @@ ${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
     translations: parsed.translations.map((t) => polishTranslatedText(String(t || ""), targetLang))
   };
 }
-async function geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, apiKey) {
+async function geminiRefineNovelBatch(originals, draftTranslations, targetLang, sourceLang, style, apiKey, apiConfig) {
+  if (originals.length === 0) return [];
   const client = new import_genai.GoogleGenAI({
     apiKey,
     httpOptions: { headers: { "User-Agent": "aistudio-build" } }
   });
   const tgtLabel = getLangNameTr(targetLang);
+  const srcLabel = sourceLang && sourceLang !== "auto" ? getLangNameTr(sourceLang) : "\u0130ngilizce / kaynak dil";
+  const novelGuide = buildNovelStylePrompt(style, apiConfig);
+  const sceneRows = originals.map((orig, i) => ({
+    index: i,
+    ocrSource: normalizeAllCapsForTranslation(orig),
+    draftTranslation: draftTranslations[i] || ""
+  }));
+  const prompt = `Sen \xF6d\xFCll\xFC bir \xE7izgi roman ve roman yerelle\u015Ftirme edit\xF6r\xFCs\xFCn.
+A\u015Fa\u011F\u0131daki ayn\u0131 sayfadan / sahneden al\u0131nan bloklar yerel OCR ile okunmu\u015F ve taslak makine \xE7evirisinden ge\xE7irilmi\u015Ftir.
+
+G\xD6REV\u0130N:
+1. Yerel OCR kaynakl\u0131 g\xFCr\xFClt\xFC ve kenar art\u0131klar\u0131n\u0131 (\xF6r. ba\u015Ftaki/sondaki anlams\u0131z "Rd", "Ee id", "1", "ha "", "T"->"I", yanl\u0131\u015F okunmu\u015F "hip"->"ship", "tay"->"sit" gibi ba\u011Flama uymayan bozuk kelimeleri) sahne b\xFCt\xFCnl\xFC\u011F\xFCnden faydalanarak sessizce ONAR.
+2. Robotik/acemi taslak \xE7eviriyi ${srcLabel} ba\u011Flam\u0131n\u0131 koruyarak kusursuz, do\u011Fal, ak\u0131c\u0131 ${tgtLabel} diyaloglar\u0131na d\xF6n\xFC\u015Ft\xFCr.
+3. \xD6zel isimleri do\u011Fru b\xFCy\xFCk harfle yaz (\xF6r. "victoria" -> "Victoria"). T\xFCrk\xE7e karakterleri (\xE7, \u011F, \u0131, \u0130, \xF6, \u015F, \xFC) do\u011Fru kullan.
+4. Dizi uzunlu\u011Funu ve s\u0131ras\u0131n\u0131 KES\u0130NL\u0130KLE de\u011Fi\u015Ftirme (tam olarak ${originals.length} \xF6\u011Fe d\xF6nd\xFCr). A\xE7\u0131klama veya not ekleme.
+
+${novelGuide}
+
+Sahne Bloklar\u0131:
+${JSON.stringify(sceneRows)}`;
+  const schema = {
+    type: "object",
+    properties: {
+      refined: { type: "array", items: { type: "string" } }
+    },
+    required: ["refined"]
+  };
+  const interaction = await client.interactions.create({
+    model: GEMINI_FALLBACK_MODEL,
+    system_instruction: "Profesyonel roman/\xE7izgi roman edit\xF6r\xFC ve OCR d\xFCzeltme uzman\u0131s\u0131n. Yaln\u0131zca istenen JSON \u015Femas\u0131yla yan\u0131t ver.",
+    input: prompt,
+    response_format: {
+      type: "text",
+      mime_type: "application/json",
+      schema
+    },
+    store: false
+  });
+  const clean = String(interaction.output_text || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const parsed = JSON.parse(clean);
+  if (!Array.isArray(parsed.refined) || parsed.refined.length !== originals.length) {
+    throw new Error("AI ba\u011Flam d\xFCzeltme dizi uzunlu\u011Fu e\u015Fle\u015Fmedi.");
+  }
+  return parsed.refined.map(
+    (t, idx) => polishTranslatedText(String(t || draftTranslations[idx] || originals[idx] || ""), targetLang)
+  );
+}
+async function geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, apiKey, apiConfig) {
+  const client = new import_genai.GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+  });
+  const tgtLabel = getLangNameTr(targetLang);
+  const novelGuide = buildNovelStylePrompt(style, apiConfig);
   const prompt = `Bu bir \xE7izgi roman, g\xF6rsel roman (visual novel) veya foto\u011Frafl\u0131 metin olabilir.
-G\xF6rseldeki konu\u015Fma balonlar\u0131, d\xFC\u015F\xFCnce balonlar\u0131, ba\u011F\u0131rma balonlar\u0131, anlat\u0131m kutular\u0131, tabelalar ve etiketleri tespit et ve ${tgtLabel} diline (\xFCslup: ${style || "do\u011Fal"}, ak\u0131c\u0131 diyalog diliyle) \xE7evir.
+G\xF6rseldeki konu\u015Fma balonlar\u0131, d\xFC\u015F\xFCnce balonlar\u0131, ba\u011F\u0131rma balonlar\u0131, anlat\u0131m kutular\u0131, tabelalar ve etiketleri tespit et; t\xFCm sahneyi konu\u015Fmac\u0131lar aras\u0131 ba\u011Flam\u0131 g\xF6zeterek ${tgtLabel} diline \xE7evir.
+
+${novelGuide}
 
 \xD6nemli kurallar:
 1. Her konu\u015Fma/d\xFC\u015F\xFCnce balonunun i\xE7indeki T\xDCM sat\u0131rlar\u0131 (kenarlara yak\u0131n k\u0131sa kelimeler dahil) tek bir "original" blo\u011Funda eksiksiz birle\u015Ftir; ayn\u0131 balonu iki ayr\u0131 kutuya b\xF6lme.
 2. "box" koordinatlar\u0131 0-1000 \xF6l\xE7e\u011Finde [ymin, xmin, ymax, xmax] olarak balonun i\xE7 metin alan\u0131n\u0131 ve kenardaki t\xFCm harfleri eksiksiz kapsas\u0131n.
 3. K\xF6\u015Fe filigranlar\u0131n\u0131, site adreslerini (.com/.net, Patreon, SubscribeStar, Fanbox, Gumroad), yay\u0131nc\u0131/\xE7izer logolar\u0131n\u0131 ve imza metinlerini ATLAMA (bunlar\u0131 blocks dizisine ekleme).
-4. B\xFCy\xFCk harfle yaz\u0131lm\u0131\u015F diyaloglar\u0131 do\u011Fal konu\u015Fma T\xFCrk\xE7esi/hedef dili b\xFCy\xFCk-k\xFC\xE7\xFCk harf kural\u0131yla \xE7evir.
+4. B\xFCy\xFCk harfle yaz\u0131lm\u0131\u015F diyaloglar\u0131 do\u011Fal konu\u015Fma T\xFCrk\xE7esi/hedef dili b\xFCy\xFCk-k\xFC\xE7\xFCk harf kural\u0131yla \xE7evir; \xF6zel isimleri do\u011Fru yaz.
 5. Arka plan rengini (#hex), yaz\u0131 rengini (#hex) ve konu\u015Fma/d\xFC\u015F\xFCnce balonu olup olmad\u0131\u011F\u0131n\u0131 (isBubble) do\u011Fru belirt.
 
 Yaln\u0131zca \u015Fu JSON format\u0131nda yan\u0131t ver:
@@ -934,23 +1035,43 @@ Yaln\u0131zca \u015Fu JSON format\u0131nda yan\u0131t ver:
     }
   ]
 }`;
-  const resp = await client.models.generateContent({
-    model: GEMINI_TEXT_MODEL,
-    contents: [
-      {
-        role: "user",
-        parts: [
-          { inlineData: { data: base64Data, mimeType } },
-          { text: prompt }
-        ]
+  const schema = {
+    type: "object",
+    properties: {
+      detectedLangCode: { type: "string" },
+      blocks: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            original: { type: "string" },
+            translated: { type: "string" },
+            box: { type: "array", items: { type: "number" } },
+            bgColor: { type: "string" },
+            textColor: { type: "string" },
+            isBubble: { type: "boolean" }
+          },
+          required: ["original", "translated", "box"]
+        }
       }
+    },
+    required: ["detectedLangCode", "blocks"]
+  };
+  const interaction = await client.interactions.create({
+    model: GEMINI_TEXT_MODEL,
+    system_instruction: "Profesyonel \xE7izgi roman ve g\xF6rsel roman yerelle\u015Ftirme uzman\u0131s\u0131n. Yaln\u0131zca istenen JSON \u015Femas\u0131yla yan\u0131t ver.",
+    input: [
+      { type: "image", data: base64Data, mime_type: mimeType },
+      { type: "text", text: prompt }
     ],
-    config: {
-      responseMimeType: "application/json",
-      temperature: 0.15
-    }
+    response_format: {
+      type: "text",
+      mime_type: "application/json",
+      schema
+    },
+    store: false
   });
-  const clean = String(resp.text || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const clean = String(interaction.output_text || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
   const parsed = JSON.parse(clean);
   const blocks = (Array.isArray(parsed.blocks) ? parsed.blocks : []).filter((b) => Array.isArray(b.box) && b.box.length === 4 && (b.original || b.translated)).map((b) => ({
     original: String(b.original || "").trim(),
@@ -1990,7 +2111,7 @@ async function routedTranslateBatch(items, targetLang = "tr", sourceLang = "auto
         const slotId = `gemini:${key.slice(0, 6)}_${key.slice(-4)}`;
         if (isSlotCoolingDown(slotId)) continue;
         try {
-          const res = await geminiTranslateBatch(uniqueTexts, targetLang, src, style, key);
+          const res = await geminiTranslateBatch(uniqueTexts, targetLang, src, style, key, apiConfig);
           const eng = gKeys.length > 1 ? `gemini-#${i + 1}` : "gemini";
           storeResult(res.translations, res.detectedLangCode, eng);
           return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: eng };
@@ -2565,21 +2686,57 @@ app.post("/api/gemini/translate", async (req, res) => {
       return;
     }
     const result = await routedTranslateOne(rawText, sourceLang, targetLang, style, detailed, apiConfig);
+    let finalTranslation = result.translatedText;
+    let engineLabel = result.engine;
+    const gKeys = getGeminiKeys(apiConfig);
+    if (Boolean(apiConfig?.contextCorrection) && gKeys.length > 0 && !String(result.engine || "").toLowerCase().startsWith("gemini")) {
+      try {
+        const refined = await geminiRefineNovelBatch(
+          [rawText],
+          [result.translatedText],
+          targetLang,
+          result.detectedLangCode || sourceLang,
+          style,
+          gKeys[0],
+          apiConfig
+        );
+        if (refined[0] && refined[0].trim()) {
+          finalTranslation = refined[0];
+          engineLabel += `+ai-duzelt(${apiConfig?.aiTone || "diyalog"})`;
+        }
+      } catch {
+      }
+    }
     let sentences = [];
     if (detailed) {
       const parts = splitSentences(rawText);
       if (parts.length > 1) {
         try {
           const batch = await routedTranslateBatch(parts, targetLang, result.detectedLangCode || sourceLang, style, apiConfig);
+          let sentenceTranslations = batch.translations;
+          if (Boolean(apiConfig?.contextCorrection) && gKeys.length > 0 && !String(batch.engine || "").toLowerCase().startsWith("gemini")) {
+            try {
+              sentenceTranslations = await geminiRefineNovelBatch(
+                parts,
+                batch.translations,
+                targetLang,
+                result.detectedLangCode || sourceLang,
+                style,
+                gKeys[0],
+                apiConfig
+              );
+            } catch {
+            }
+          }
           sentences = parts.map((orig, i) => ({
             original: orig,
-            translated: batch.translations[i] || orig
+            translated: sentenceTranslations[i] || orig
           }));
         } catch {
-          sentences = [{ original: rawText, translated: result.translatedText }];
+          sentences = [{ original: rawText, translated: finalTranslation }];
         }
       } else {
-        sentences = [{ original: rawText, translated: result.translatedText }];
+        sentences = [{ original: rawText, translated: finalTranslation }];
       }
     }
     res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -2589,14 +2746,14 @@ app.post("/api/gemini/translate", async (req, res) => {
       detectedLangName: getLangNameTr(result.detectedLangCode || sourceLang),
       targetLang,
       style,
-      translation: result.translatedText,
+      translation: finalTranslation,
       alternatives: result.alternatives,
       sentences,
       grammarNotes: "",
       difficultWords: [],
       idioms: [],
       examples: [],
-      engine: result.engine
+      engine: engineLabel
     });
   } catch (err) {
     const info = getRouteError(err);
@@ -2676,7 +2833,7 @@ app.post("/api/gemini/image-translate", async (req, res) => {
     const gKeys = getGeminiKeys(apiConfig);
     if (useAiVision && gKeys.length > 0) {
       try {
-        const vision = await geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, gKeys[0]);
+        const vision = await geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, gKeys[0], apiConfig);
         const filteredVision = skipWatermarks ? vision.blocks.filter((b) => !isLikelyWatermarkOrLogo(b.original, b.box)) : vision.blocks;
         if (filteredVision.length > 0) {
           res.json({
@@ -2685,7 +2842,7 @@ app.post("/api/gemini/image-translate", async (req, res) => {
             extractedText: filteredVision.map((b) => b.original).filter(Boolean).join("\n"),
             translatedText: filteredVision.map((b) => b.translated).filter(Boolean).join("\n"),
             blocks: filteredVision,
-            engine: "gemini-vision"
+            engine: `gemini-vision${apiConfig?.aiTone ? `(${apiConfig.aiTone})` : ""}`
           });
           return;
         }
@@ -2766,18 +2923,78 @@ app.post("/api/gemini/image-translate", async (req, res) => {
     }
     const originals = extractedBlocks.map((b) => b.original);
     const batch = await routedTranslateBatch(originals, targetLang, "auto", style, apiConfig);
+    let finalTranslations = batch.translations;
+    let engineLabel = rawBubbles.length > 0 && extractedBlocks.some((b) => b.isBubble) ? `balon-ocr(${ocrLang})+${batch.engine}` : `tesseract.js(${ocrLang})+${batch.engine}`;
+    const shouldRefine = Boolean(apiConfig?.contextCorrection);
+    if (shouldRefine && gKeys.length > 0 && originals.length > 0) {
+      try {
+        finalTranslations = await geminiRefineNovelBatch(
+          originals,
+          batch.translations,
+          targetLang,
+          batch.detectedLangCode || "auto",
+          style,
+          gKeys[0],
+          apiConfig
+        );
+        engineLabel += `+ai-duzelt(${apiConfig?.aiTone || "diyalog"})`;
+      } catch {
+      }
+    }
     const blocks = extractedBlocks.map((b, i) => ({
       ...b,
-      translated: batch.translations[i] || b.original
+      translated: finalTranslations[i] || b.original
     }));
     const detectedLangCode = batch.detectedLangCode || "auto";
     res.json({
       detectedLangCode,
       detectedLangName: getLangNameTr(detectedLangCode),
       extractedText: originals.filter(Boolean).join("\n"),
-      translatedText: batch.translations.filter(Boolean).join("\n"),
+      translatedText: finalTranslations.filter(Boolean).join("\n"),
       blocks,
-      engine: rawBubbles.length > 0 && extractedBlocks.some((b) => b.isBubble) ? `balon-ocr(${ocrLang})+${batch.engine}` : `tesseract.js(${ocrLang})+${batch.engine}`
+      engine: engineLabel
+    });
+  } catch (err) {
+    const info = getRouteError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+app.post("/api/ai/refine-dialogue", async (req, res) => {
+  try {
+    const originals = Array.isArray(req.body?.originals) ? req.body.originals.map((s) => sanitizeString(s, 4e3)) : [];
+    const draftTranslations = Array.isArray(req.body?.draftTranslations) ? req.body.draftTranslations.map((s) => sanitizeString(s, 4e3)) : [];
+    const targetLang = sanitizeString(req.body?.targetLang || "tr", 16);
+    const sourceLang = sanitizeString(req.body?.sourceLang || "auto", 16);
+    const style = sanitizeString(req.body?.style || "dogal", 20);
+    const apiConfig = extractRuntimeConfig(req);
+    if (originals.length === 0) {
+      res.status(400).json({ error: "D\xFCzeltilecek metin veya balon bulunamad\u0131." });
+      return;
+    }
+    if (originals.length > 60) {
+      res.status(400).json({ error: "Tek seferde en fazla 60 blok d\xFCzeltilebilir." });
+      return;
+    }
+    const gKeys = getGeminiKeys(apiConfig);
+    if (gKeys.length === 0) {
+      res.status(400).json({
+        error: "AI ba\u011Flam ve ton d\xFCzeltme i\xE7in GEMINI_API_KEY tan\u0131ml\u0131 olmal\u0131d\u0131r."
+      });
+      return;
+    }
+    const refined = await geminiRefineNovelBatch(
+      originals,
+      draftTranslations,
+      targetLang,
+      sourceLang,
+      style,
+      gKeys[0],
+      apiConfig
+    );
+    res.json({
+      ok: true,
+      translations: refined,
+      engine: `ai-baglam(${apiConfig?.aiTone || "cizgi-roman-konusma"})`
     });
   } catch (err) {
     const info = getRouteError(err);

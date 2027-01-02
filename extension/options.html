@@ -190,6 +190,21 @@
                 <input id="batch-skip-watermarks" type="checkbox" checked />
                 <span>Filigran / logo atla</span>
               </label>
+              <label class="checkbox-row">
+                <input id="batch-context-correction" type="checkbox" />
+                <span>AI bağlam &amp; OCR düzeltme</span>
+              </label>
+              <label class="inline-field">
+                <span>Diyalog Tonu</span>
+                <select id="batch-ai-tone">
+                  <option value="cizgi-roman-konusma">Çizgi Roman Konuşma</option>
+                  <option value="edebi-roman">Edebi Roman</option>
+                  <option value="gergin-aksiyon">Gergin / Aksiyon</option>
+                  <option value="romantik-duygusal">Romantik / Duygusal</option>
+                  <option value="mizahi-samimi">Mizahi / Samimi</option>
+                  <option value="dogal-diyalog">Doğal Diyalog</option>
+                </select>
+              </label>
             </div>
 
             <div class="btn-row">
@@ -414,6 +429,45 @@
             </div>
             <div id="cfg-vault-info" class="meta"></div>
             <div id="cfg-status" class="meta"></div>
+          </div>
+
+          <div class="card form-stack">
+            <h3>Roman &amp; Diyalog Yapay Zeka Tonu ve Bağlam Düzeltme (İsteğe Bağlı)</h3>
+            <p class="meta">
+              Çizgi roman ve roman çevirilerinde ham makine çevirisini sahne bağlamına göre düzeltir ve bozuk OCR karakterlerini onarır. Kapalıyken yerel LibreTranslate tek başına çalışır.
+            </p>
+            <label class="checkbox-row">
+              <input id="cfg-novel-mode" type="checkbox" checked />
+              <span>Roman ve çizgi roman diyalog modu (isimleri korur, doğal balon dili kullanır)</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="cfg-context-correction" type="checkbox" />
+              <span>AI Bağlam &amp; OCR Düzeltme (çeviri sonrası otomatik düzenle)</span>
+            </label>
+            <label>
+              <span>Özel Yapay Zeka Tonu</span>
+              <select id="cfg-ai-tone">
+                <option value="cizgi-roman-konusma">Çizgi Roman Konuşma Dili</option>
+                <option value="edebi-roman">Edebi Roman</option>
+                <option value="gergin-aksiyon">Gergin / Aksiyon</option>
+                <option value="romantik-duygusal">Romantik / Duygusal</option>
+                <option value="mizahi-samimi">Mizahi / Samimi</option>
+                <option value="dogal-diyalog">Doğal Diyalog</option>
+              </select>
+            </label>
+            <label>
+              <span>Karakter / Terim / Üslup Notu (İsteğe bağlı)</span>
+              <textarea id="cfg-custom-glossary" class="key-textarea" rows="2" maxlength="600" placeholder="Örn: Victoria resmi konuşsun, Marty samimi. Karakter isimlerini çevirme."></textarea>
+            </label>
+            <label>
+              <span>Gemini API Anahtarı (İsteğe bağlı AI Vision + Bağlam Düzeltme, AES-GCM şifreli)</span>
+              <textarea id="cfg-gemini-keys" class="key-textarea" rows="1" placeholder="AIza..." autocomplete="off"></textarea>
+            </label>
+            <div class="btn-row">
+              <button id="cfg-save-novel" class="primary-btn" type="button">Ton &amp; AI Ayarlarını Kaydet</button>
+              <button id="cfg-clear-gemini" class="secondary-btn" type="button">Gemini Anahtarını Sil</button>
+            </div>
+            <div id="cfg-novel-info" class="meta"></div>
           </div>
 
           <div class="card">

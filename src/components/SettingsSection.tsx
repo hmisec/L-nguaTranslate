@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AppWindow, Check, Copy, Cpu, Download, FileCode2, Loader2, Monitor, RefreshCw, Save, ShieldCheck } from 'lucide-react';
+import { AppWindow, Check, Copy, Cpu, Download, FileCode2, Loader2, Monitor, RefreshCw, Save, ShieldCheck, Sparkles } from 'lucide-react';
 import {
+  AI_TONE_OPTIONS,
+  AiTone,
   AppSettings,
   DEFAULT_LOCAL_LIBRE_URL,
   LANGUAGES,
@@ -72,6 +74,14 @@ export function SettingsSection({
       .then((d) => setHealth(d))
       .catch(() => {});
   }, []);
+
+  function updateApiConfig(patch: Partial<RuntimeApiConfig>) {
+    setApiConfig((prev) => {
+      const next = { ...prev, ...patch };
+      saveApiConfig(next);
+      return next;
+    });
+  }
 
   function handleSaveApiConfig() {
     saveApiConfig(apiConfig);
@@ -322,6 +332,97 @@ export function SettingsSection({
             </div>
           </div>
         </label>
+
+        {/* Roman & Diyalog Yapay Zeka Tonu ve Bağlam Düzeltme */}
+        <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 dark:bg-[#0B0D14] p-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Roman &amp; Diyalog Yapay Zeka Tonu ve Bağlam Düzeltme
+                </h3>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                  Çizgi roman, webtoon ve romanlardaki konuşma balonlarını ham makine çevirisi yerine sahne bağlamına göre doğal, akıcı ve doğru karakter tonuyla yeniden yazar; bozuk OCR harflerini onarır.
+                  {health?.geminiKeyCount
+                    ? ` (Sunucu AI anahtarı hazır: ${health.geminiKeyCount})`
+                    : ' (Kullanmak için aşağıda Gemini API anahtarı tanımlayın)'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] px-3.5 py-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={apiConfig.novelMode !== false}
+                onChange={(e) => updateApiConfig({ novelMode: e.target.checked })}
+                className="mt-0.5 accent-indigo-600"
+              />
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Roman ve çizgi roman diyalog modu
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Özel isimleri korur, konuşma balonlarını kısa ve doğal tutar.
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 rounded-lg border border-indigo-500/30 bg-white dark:bg-[#111522] px-3.5 py-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(apiConfig.contextCorrection)}
+                onChange={(e) => updateApiConfig({ contextCorrection: e.target.checked })}
+                className="mt-0.5 accent-indigo-600"
+              />
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  AI Bağlam &amp; OCR Düzeltme (Otomatik Son-Edit)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Kapalıyken yalnızca yerel LibreTranslate çalışır. Açıkken taslak çeviri ve OCR hataları sahne bağlamında düzeltilir.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-[260px_1fr]">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                Özel Yapay Zeka Tonu
+              </label>
+              <select
+                value={apiConfig.aiTone || 'cizgi-roman-konusma'}
+                onChange={(e) => updateApiConfig({ aiTone: e.target.value as AiTone })}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111522] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+              >
+                {AI_TONE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label} — {opt.hint}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                Karakter / Terim / Üslup Notu (İsteğe bağlı)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={600}
+                placeholder="Örn: Victoria resmi konuşsun, Marty samimi. Karakter isimlerini ve özel terimleri çevirme."
+                value={apiConfig.customGlossaryPrompt || ''}
+                onChange={(e) => updateApiConfig({ customGlossaryPrompt: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111522] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          </div>
+        </div>
 
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 border-t border-slate-100 dark:border-slate-800 pt-5">
           <div className="space-y-1.5">

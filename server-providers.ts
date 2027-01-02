@@ -16,6 +16,65 @@ export interface RuntimeApiConfig {
   preferredEngine?: string;
   providerOrder?: string[];
   allowCloudFallback?: boolean;
+  novelMode?: boolean;
+  aiTone?: string;
+  contextCorrection?: boolean;
+  customGlossaryPrompt?: string;
+}
+
+export const AI_TONE_INSTRUCTIONS: Record<string, { label: string; prompt: string }> = {
+  'cizgi-roman-konusma': {
+    label: 'Çizgi Roman Konuşma Dili',
+    prompt:
+      'Çizgi roman ve görsel roman diyaloglarına uygun, kısa, akıcı, canlı ve doğal günlük konuşma dili kullan. Balon içinde rahat okunan doğal cümleler kur; kelimesi kelimesine robotik çeviri yapma.',
+  },
+  'edebi-roman': {
+    label: 'Edebi Roman',
+    prompt:
+      'Profesyonel edebi roman çevirmeni gibi yaz. Zengin ama doğal bir Türkçe, doğru devrik/kurallı cümle ritmi, deyimlerin kültürel karşılıkları ve kusursuz noktalama kullan.',
+  },
+  'gergin-aksiyon': {
+    label: 'Gergin / Aksiyon',
+    prompt:
+      'Aciliyet, gerilim ve korku/heyecan hissini koruyan kısa, vurucu, nefes nefese doğal replikler yaz. Gereksiz uzatmalardan kaçın.',
+  },
+  'romantik-duygusal': {
+    label: 'Romantik / Duygusal',
+    prompt:
+      'Sıcak, duygusal derinliği olan, yapay durmayan akıcı ve samimi replikler oluştur.',
+  },
+  'mizahi-samimi': {
+    label: 'Mizahi / Samimi',
+    prompt:
+      'Esprili, doğal ve günlük konuşmaya yakın; şakaların ve iğnelemelerin ruhunu hedef dile uyarlayan samimi bir üslup kullan.',
+  },
+  'dogal-diyalog': {
+    label: 'Doğal Diyalog',
+    prompt:
+      'Sade, modern ve gerçek insanların konuşacağı gibi akıcı diyalog dili kullan. Kalıp çeviri kokusunu tamamen temizle.',
+  },
+};
+
+export function buildNovelStylePrompt(
+  style = 'dogal',
+  apiConfig?: RuntimeApiConfig
+): string {
+  const toneKey = String(apiConfig?.aiTone || (apiConfig?.novelMode ? 'cizgi-roman-konusma' : '')).trim();
+  const tone = AI_TONE_INSTRUCTIONS[toneKey];
+  const parts: string[] = [];
+  if (apiConfig?.novelMode) {
+    parts.push('Roman ve çizgi roman diyalog modu AÇIK: deyimleri, duygu tonunu ve konuşmacı doğallığını koru.');
+  }
+  if (tone) {
+    parts.push(`Ton (${tone.label}): ${tone.prompt}`);
+  } else if (style) {
+    parts.push(`Üslup: ${style}.`);
+  }
+  const glossary = String(apiConfig?.customGlossaryPrompt || '').trim().slice(0, 600);
+  if (glossary) {
+    parts.push(`Özel karakter/terim/üslup notu: ${glossary}`);
+  }
+  return parts.join('\n');
 }
 
 export class ProviderApiError extends Error {
@@ -329,8 +388,8 @@ ${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
   }
 }
 
-// --- 3. Google Gemini (Text + Vision OCR) ---
-const GEMINI_TEXT_MODEL = 'gemini-2.5-flash';
+// --- 3. Google Gemini (Text + Vision OCR + Novel Context Refinement) ---
+const GEMINI_TEXT_MODEL = 'gemini-helium';
 const GEMINI_FALLBACK_MODEL = 'gemini-helium';
 
 export async function geminiTranslateBatch(
@@ -338,7 +397,8 @@ export async function geminiTranslateBatch(
   targetLang: string,
   sourceLang: string,
   style: string,
-  apiKey: string
+  apiKey: string,
+  apiConfig?: RuntimeApiConfig
 ): Promise<{ translations: string[]; detectedLangCode: string }> {
   const client = new GoogleGenAI({
     apiKey,
@@ -346,37 +406,38 @@ export async function geminiTranslateBatch(
   });
   const tgtLabel = getLangNameTr(targetLang);
   const srcLabel = sourceLang && sourceLang !== 'auto' ? getLangNameTr(sourceLang) : 'otomatik algılanan dil';
-  const prompt = `Aşağıdaki JSON dizisindeki her metni ${srcLabel} dilinden ${tgtLabel} diline çevir (üslup: ${style || 'doğal'}).
-Çizgi roman/diyalog ifadelerini doğal ve deyimlerine uygun çevir; açıklama ekleme.
-Sadece şu JSON formatında yanıt ver:
+  const novelGuide = buildNovelStylePrompt(style, apiConfig);
+  const prompt = `Aşağıdaki JSON dizisindeki tüm replikleri/paragrafları bir SAHNE BÜTÜNÜ olarak değerlendirerek ${srcLabel} dilinden ${tgtLabel} diline çevir.
+${novelGuide}
+Konuşmacılar arası tutarlılığı, özel isimlerin doğru büyük harf kullanımını ve doğal Türkçe karakterleri (ç, ğ, ı, İ, ö, ş, ü) koru.
+Yalnızca geçerli JSON döndür:
 {"detectedLangCode":"en","translations":["çeviri 1"]}
 
-Girdi:
+Girdi (dizi uzunluğu: ${items.length}):
 ${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
 
-  let raw = '';
-  try {
-    const resp = await client.models.generateContent({
-      model: GEMINI_TEXT_MODEL,
-      contents: prompt,
-      config: {
-        systemInstruction: 'Profesyonel çevirmensin. Yalnızca geçerli JSON döndür.',
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-      },
-    });
-    raw = String(resp.text || '');
-  } catch {
-    const interaction = await client.interactions.create({
-      model: GEMINI_FALLBACK_MODEL,
-      system_instruction: 'Profesyonel çevirmensin. Yalnızca geçerli JSON döndür.',
-      input: prompt,
-      store: false,
-    });
-    raw = String(interaction.output_text || '');
-  }
+  const schema = {
+    type: 'object',
+    properties: {
+      detectedLangCode: { type: 'string' },
+      translations: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['detectedLangCode', 'translations'],
+  };
 
-  const clean = raw
+  const interaction = await client.interactions.create({
+    model: GEMINI_TEXT_MODEL,
+    system_instruction: 'Profesyonel roman, çizgi roman ve diyalog çevirmenisin. Yalnızca geçerli JSON döndür.',
+    input: prompt,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema,
+    },
+    store: false,
+  });
+
+  const clean = String(interaction.output_text || '')
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
@@ -388,6 +449,78 @@ ${JSON.stringify(items.map(normalizeAllCapsForTranslation))}`;
     detectedLangCode: String(parsed.detectedLangCode || sourceLang || 'auto').toLowerCase(),
     translations: parsed.translations.map((t) => polishTranslatedText(String(t || ''), targetLang)),
   };
+}
+
+export async function geminiRefineNovelBatch(
+  originals: string[],
+  draftTranslations: string[],
+  targetLang: string,
+  sourceLang: string,
+  style: string,
+  apiKey: string,
+  apiConfig?: RuntimeApiConfig
+): Promise<string[]> {
+  if (originals.length === 0) return [];
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+  const tgtLabel = getLangNameTr(targetLang);
+  const srcLabel = sourceLang && sourceLang !== 'auto' ? getLangNameTr(sourceLang) : 'İngilizce / kaynak dil';
+  const novelGuide = buildNovelStylePrompt(style, apiConfig);
+
+  const sceneRows = originals.map((orig, i) => ({
+    index: i,
+    ocrSource: normalizeAllCapsForTranslation(orig),
+    draftTranslation: draftTranslations[i] || '',
+  }));
+
+  const prompt = `Sen ödüllü bir çizgi roman ve roman yerelleştirme editörüsün.
+Aşağıdaki aynı sayfadan / sahneden alınan bloklar yerel OCR ile okunmuş ve taslak makine çevirisinden geçirilmiştir.
+
+GÖREVİN:
+1. Yerel OCR kaynaklı gürültü ve kenar artıklarını (ör. baştaki/sondaki anlamsız "Rd", "Ee id", "1", "ha \"", "T"->"I", yanlış okunmuş "hip"->"ship", "tay"->"sit" gibi bağlama uymayan bozuk kelimeleri) sahne bütünlüğünden faydalanarak sessizce ONAR.
+2. Robotik/acemi taslak çeviriyi ${srcLabel} bağlamını koruyarak kusursuz, doğal, akıcı ${tgtLabel} diyaloglarına dönüştür.
+3. Özel isimleri doğru büyük harfle yaz (ör. "victoria" -> "Victoria"). Türkçe karakterleri (ç, ğ, ı, İ, ö, ş, ü) doğru kullan.
+4. Dizi uzunluğunu ve sırasını KESİNLİKLE değiştirme (tam olarak ${originals.length} öğe döndür). Açıklama veya not ekleme.
+
+${novelGuide}
+
+Sahne Blokları:
+${JSON.stringify(sceneRows)}`;
+
+  const schema = {
+    type: 'object',
+    properties: {
+      refined: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['refined'],
+  };
+
+  const interaction = await client.interactions.create({
+    model: GEMINI_FALLBACK_MODEL,
+    system_instruction:
+      'Profesyonel roman/çizgi roman editörü ve OCR düzeltme uzmanısın. Yalnızca istenen JSON şemasıyla yanıt ver.',
+    input: prompt,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema,
+    },
+    store: false,
+  });
+
+  const clean = String(interaction.output_text || '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const parsed = JSON.parse(clean) as { refined?: string[] };
+  if (!Array.isArray(parsed.refined) || parsed.refined.length !== originals.length) {
+    throw new Error('AI bağlam düzeltme dizi uzunluğu eşleşmedi.');
+  }
+  return parsed.refined.map((t, idx) =>
+    polishTranslatedText(String(t || draftTranslations[idx] || originals[idx] || ''), targetLang)
+  );
 }
 
 export interface VisionBlock {
@@ -404,7 +537,8 @@ export async function geminiVisionOcrTranslate(
   mimeType: string,
   targetLang: string,
   style: string,
-  apiKey: string
+  apiKey: string,
+  apiConfig?: RuntimeApiConfig
 ): Promise<{
   detectedLangCode: string;
   blocks: VisionBlock[];
@@ -416,14 +550,17 @@ export async function geminiVisionOcrTranslate(
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
   const tgtLabel = getLangNameTr(targetLang);
+  const novelGuide = buildNovelStylePrompt(style, apiConfig);
   const prompt = `Bu bir çizgi roman, görsel roman (visual novel) veya fotoğraflı metin olabilir.
-Görseldeki konuşma balonları, düşünce balonları, bağırma balonları, anlatım kutuları, tabelalar ve etiketleri tespit et ve ${tgtLabel} diline (üslup: ${style || 'doğal'}, akıcı diyalog diliyle) çevir.
+Görseldeki konuşma balonları, düşünce balonları, bağırma balonları, anlatım kutuları, tabelalar ve etiketleri tespit et; tüm sahneyi konuşmacılar arası bağlamı gözeterek ${tgtLabel} diline çevir.
+
+${novelGuide}
 
 Önemli kurallar:
 1. Her konuşma/düşünce balonunun içindeki TÜM satırları (kenarlara yakın kısa kelimeler dahil) tek bir "original" bloğunda eksiksiz birleştir; aynı balonu iki ayrı kutuya bölme.
 2. "box" koordinatları 0-1000 ölçeğinde [ymin, xmin, ymax, xmax] olarak balonun iç metin alanını ve kenardaki tüm harfleri eksiksiz kapsasın.
 3. Köşe filigranlarını, site adreslerini (.com/.net, Patreon, SubscribeStar, Fanbox, Gumroad), yayıncı/çizer logolarını ve imza metinlerini ATLAMA (bunları blocks dizisine ekleme).
-4. Büyük harfle yazılmış diyalogları doğal konuşma Türkçesi/hedef dili büyük-küçük harf kuralıyla çevir.
+4. Büyük harfle yazılmış diyalogları doğal konuşma Türkçesi/hedef dili büyük-küçük harf kuralıyla çevir; özel isimleri doğru yaz.
 5. Arka plan rengini (#hex), yazı rengini (#hex) ve konuşma/düşünce balonu olup olmadığını (isBubble) doğru belirt.
 
 Yalnızca şu JSON formatında yanıt ver:
@@ -441,24 +578,46 @@ Yalnızca şu JSON formatında yanıt ver:
   ]
 }`;
 
-  const resp = await client.models.generateContent({
-    model: GEMINI_TEXT_MODEL,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { inlineData: { data: base64Data, mimeType } },
-          { text: prompt },
-        ],
+  const schema = {
+    type: 'object',
+    properties: {
+      detectedLangCode: { type: 'string' },
+      blocks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            original: { type: 'string' },
+            translated: { type: 'string' },
+            box: { type: 'array', items: { type: 'number' } },
+            bgColor: { type: 'string' },
+            textColor: { type: 'string' },
+            isBubble: { type: 'boolean' },
+          },
+          required: ['original', 'translated', 'box'],
+        },
       },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-      temperature: 0.15,
     },
+    required: ['detectedLangCode', 'blocks'],
+  };
+
+  const interaction = await client.interactions.create({
+    model: GEMINI_TEXT_MODEL,
+    system_instruction:
+      'Profesyonel çizgi roman ve görsel roman yerelleştirme uzmanısın. Yalnızca istenen JSON şemasıyla yanıt ver.',
+    input: [
+      { type: 'image', data: base64Data, mime_type: mimeType },
+      { type: 'text', text: prompt },
+    ],
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema,
+    },
+    store: false,
   });
 
-  const clean = String(resp.text || '')
+  const clean = String(interaction.output_text || '')
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();

@@ -13,6 +13,8 @@
   const keepNameEl = document.getElementById('batch-keep-name');
   const smartBubbleEl = document.getElementById('batch-smart-bubble');
   const skipWatermarksEl = document.getElementById('batch-skip-watermarks');
+  const contextCorrEl = document.getElementById('batch-context-correction');
+  const aiToneEl = document.getElementById('batch-ai-tone');
 
   const startBtn = document.getElementById('batch-start-btn');
   const pauseBtn = document.getElementById('batch-pause-btn');
@@ -59,6 +61,14 @@
         });
     } else {
       tgtLangEl.value = 'tr';
+    }
+    if (window.LinguaGemini && typeof window.LinguaGemini.getConfig === 'function') {
+      window.LinguaGemini.getConfig()
+        .then((gcfg) => {
+          if (contextCorrEl) contextCorrEl.checked = Boolean(gcfg && gcfg.contextCorrection);
+          if (aiToneEl && gcfg && gcfg.aiTone) aiToneEl.value = gcfg.aiTone;
+        })
+        .catch(() => {});
     }
   }
 
@@ -361,6 +371,8 @@
           {
             smartBubbleDetect: smartBubbleEl ? Boolean(smartBubbleEl.checked) : true,
             skipWatermarks: skipWatermarksEl ? Boolean(skipWatermarksEl.checked) : true,
+            contextCorrection: contextCorrEl ? Boolean(contextCorrEl.checked) : false,
+            aiTone: aiToneEl ? aiToneEl.value : 'cizgi-roman-konusma',
           }
         );
         const imgEl = await loadImageEl(dataUrl);

@@ -610,6 +610,40 @@ Sadece geçerli JSON döndür:
       }
     }
 
+    // İsteğe bağlı AI Bağlam & OCR Düzeltme (tüm sahne balonlarını birlikte düzeltir)
+    const geminiCfg = root.LinguaGemini && typeof root.LinguaGemini.getConfig === 'function'
+      ? await root.LinguaGemini.getConfig()
+      : null;
+    const wantRefine =
+      typeof options.contextCorrection === 'boolean'
+        ? options.contextCorrection
+        : Boolean(geminiCfg && geminiCfg.contextCorrection);
+    const activeTone = options.aiTone || (geminiCfg && geminiCfg.aiTone) || 'cizgi-roman-konusma';
+
+    if (
+      wantRefine &&
+      originals.some(Boolean) &&
+      root.LinguaGemini &&
+      typeof root.LinguaGemini.refineNovelBatch === 'function'
+    ) {
+      try {
+        const refined = await root.LinguaGemini.refineNovelBatch(
+          originals,
+          translatedList,
+          targetLang,
+          detectedLangCode || 'auto',
+          style,
+          { ...(geminiCfg || {}), aiTone: activeTone, contextCorrection: true }
+        );
+        if (Array.isArray(refined) && refined.length === originals.length) {
+          translatedList = refined;
+          translateEngine += `+ai-duzelt(${activeTone})`;
+        }
+      } catch (_) {
+        // AI düzeltme kullanılamazsa taslak çeviriyi koru
+      }
+    }
+
     const blocks = rawBlocks.map((b, i) => ({
       ...b,
       original: originals[i],
@@ -724,10 +758,10 @@ Sadece geçerli JSON döndür:
       const ty = Math.max(0, (textBox[0] / 1000) * h);
       const tw = Math.min(w - tx, Math.max(24, ((textBox[3] - textBox[1]) / 1000) * w));
       const th = Math.min(h - ty, Math.max(18, ((textBox[2] - textBox[0]) / 1000) * h));
-      const padX = isBubble ? Math.max(4, tw * 0.04) : Math.max(3, tw * 0.03);
-      const padY = isBubble ? Math.max(3, th * 0.04) : Math.max(2, th * 0.03);
-      const innerW = Math.max(16, tw - padX * 2);
-      const innerH = Math.max(14, th - padY * 2);
+      const padX = isBubble ? Math.max(3, tw * 0.025) : Math.max(3, tw * 0.03);
+      const padY = isBubble ? Math.max(3, th * 0.035) : Math.max(2, th * 0.03);
+      const innerW = Math.max(18, tw - padX * 2);
+      const innerH = Math.max(16, th - padY * 2);
       const text = String(b.translated || b.original || '').trim();
       const weight = isBubble ? '700' : '600';
 

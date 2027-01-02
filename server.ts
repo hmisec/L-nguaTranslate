@@ -19,6 +19,7 @@ import {
   googleCloudTranslateBatch,
   googleFreeTranslateBatch,
   googleFreeTranslateOne,
+  geminiRefineNovelBatch,
   isSlotCoolingDown,
   lingvaTranslateBatch,
   markSlotCooldown,
@@ -306,7 +307,7 @@ async function routedTranslateBatch(
         const slotId = `gemini:${key.slice(0, 6)}_${key.slice(-4)}`;
         if (isSlotCoolingDown(slotId)) continue;
         try {
-          const res = await geminiTranslateBatch(uniqueTexts, targetLang, src, style, key);
+          const res = await geminiTranslateBatch(uniqueTexts, targetLang, src, style, key, apiConfig);
           const eng = gKeys.length > 1 ? `gemini-#${i + 1}` : 'gemini';
           storeResult(res.translations, res.detectedLangCode, eng);
           return { translations: results, detectedLangCode: res.detectedLangCode || detectedLangCode, engine: eng };
@@ -1046,6 +1047,34 @@ app.post('/api/gemini/translate', async (req, res) => {
     }
 
     const result = await routedTranslateOne(rawText, sourceLang, targetLang, style, detailed, apiConfig);
+    let finalTranslation = result.translatedText;
+    let engineLabel = result.engine;
+    const gKeys = getGeminiKeys(apiConfig);
+
+    if (
+      Boolean(apiConfig?.contextCorrection) &&
+      gKeys.length > 0 &&
+      !String(result.engine || '').toLowerCase().startsWith('gemini')
+    ) {
+      try {
+        const refined = await geminiRefineNovelBatch(
+          [rawText],
+          [result.translatedText],
+          targetLang,
+          result.detectedLangCode || sourceLang,
+          style,
+          gKeys[0],
+          apiConfig
+        );
+        if (refined[0] && refined[0].trim()) {
+          finalTranslation = refined[0];
+          engineLabel += `+ai-duzelt(${apiConfig?.aiTone || 'diyalog'})`;
+        }
+      } catch {
+        // AI düzeltme geçici olarak başarısız olursa taslak çeviriyi koru
+      }
+    }
+
     let sentences: Array<{ original: string; translated: string }> = [];
 
     if (detailed) {
@@ -1053,15 +1082,35 @@ app.post('/api/gemini/translate', async (req, res) => {
       if (parts.length > 1) {
         try {
           const batch = await routedTranslateBatch(parts, targetLang, result.detectedLangCode || sourceLang, style, apiConfig);
+          let sentenceTranslations = batch.translations;
+          if (
+            Boolean(apiConfig?.contextCorrection) &&
+            gKeys.length > 0 &&
+            !String(batch.engine || '').toLowerCase().startsWith('gemini')
+          ) {
+            try {
+              sentenceTranslations = await geminiRefineNovelBatch(
+                parts,
+                batch.translations,
+                targetLang,
+                result.detectedLangCode || sourceLang,
+                style,
+                gKeys[0],
+                apiConfig
+              );
+            } catch {
+              // ignore refinement fallback error
+            }
+          }
           sentences = parts.map((orig, i) => ({
             original: orig,
-            translated: batch.translations[i] || orig,
+            translated: sentenceTranslations[i] || orig,
           }));
         } catch {
-          sentences = [{ original: rawText, translated: result.translatedText }];
+          sentences = [{ original: rawText, translated: finalTranslation }];
         }
       } else {
-        sentences = [{ original: rawText, translated: result.translatedText }];
+        sentences = [{ original: rawText, translated: finalTranslation }];
       }
     }
 
@@ -1072,14 +1121,14 @@ app.post('/api/gemini/translate', async (req, res) => {
       detectedLangName: getLangNameTr(result.detectedLangCode || sourceLang),
       targetLang,
       style,
-      translation: result.translatedText,
+      translation: finalTranslation,
       alternatives: result.alternatives,
       sentences,
       grammarNotes: '',
       difficultWords: [],
       idioms: [],
       examples: [],
-      engine: result.engine,
+      engine: engineLabel,
     });
   } catch (err) {
     const info = getRouteError(err);
@@ -1174,7 +1223,7 @@ app.post('/api/gemini/image-translate', async (req, res) => {
     const gKeys = getGeminiKeys(apiConfig);
     if (useAiVision && gKeys.length > 0) {
       try {
-        const vision = await geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, gKeys[0]);
+        const vision = await geminiVisionOcrTranslate(base64Data, mimeType, targetLang, style, gKeys[0], apiConfig);
         const filteredVision = skipWatermarks
           ? vision.blocks.filter((b) => !isLikelyWatermarkOrLogo(b.original, b.box))
           : vision.blocks;
@@ -1185,7 +1234,7 @@ app.post('/api/gemini/image-translate', async (req, res) => {
             extractedText: filteredVision.map((b) => b.original).filter(Boolean).join('\n'),
             translatedText: filteredVision.map((b) => b.translated).filter(Boolean).join('\n'),
             blocks: filteredVision,
-            engine: 'gemini-vision',
+            engine: `gemini-vision${apiConfig?.aiTone ? `(${apiConfig.aiTone})` : ''}`,
           });
           return;
         }
@@ -1279,9 +1328,34 @@ app.post('/api/gemini/image-translate', async (req, res) => {
     const originals = extractedBlocks.map((b) => b.original);
     const batch = await routedTranslateBatch(originals, targetLang, 'auto', style, apiConfig);
 
+    let finalTranslations = batch.translations;
+    let engineLabel =
+      rawBubbles.length > 0 && extractedBlocks.some((b) => b.isBubble)
+        ? `balon-ocr(${ocrLang})+${batch.engine}`
+        : `tesseract.js(${ocrLang})+${batch.engine}`;
+
+    // İsteğe bağlı AI Bağlam & OCR Düzeltme (tüm sahneyi birlikte görerek robotik çeviriyi ve OCR hatalarını onarır)
+    const shouldRefine = Boolean(apiConfig?.contextCorrection);
+    if (shouldRefine && gKeys.length > 0 && originals.length > 0) {
+      try {
+        finalTranslations = await geminiRefineNovelBatch(
+          originals,
+          batch.translations,
+          targetLang,
+          batch.detectedLangCode || 'auto',
+          style,
+          gKeys[0],
+          apiConfig
+        );
+        engineLabel += `+ai-duzelt(${apiConfig?.aiTone || 'diyalog'})`;
+      } catch {
+        // AI düzeltme geçici olarak başarısız olursa taslak çeviriyi koru
+      }
+    }
+
     const blocks = extractedBlocks.map((b, i) => ({
       ...b,
-      translated: batch.translations[i] || b.original,
+      translated: finalTranslations[i] || b.original,
     }));
 
     const detectedLangCode = batch.detectedLangCode || 'auto';
@@ -1289,12 +1363,61 @@ app.post('/api/gemini/image-translate', async (req, res) => {
       detectedLangCode,
       detectedLangName: getLangNameTr(detectedLangCode),
       extractedText: originals.filter(Boolean).join('\n'),
-      translatedText: batch.translations.filter(Boolean).join('\n'),
+      translatedText: finalTranslations.filter(Boolean).join('\n'),
       blocks,
-      engine:
-        rawBubbles.length > 0 && extractedBlocks.some((b) => b.isBubble)
-          ? `balon-ocr(${ocrLang})+${batch.engine}`
-          : `tesseract.js(${ocrLang})+${batch.engine}`,
+      engine: engineLabel,
+    });
+  } catch (err) {
+    const info = getRouteError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 3b. Tek Tıkla AI Bağlam & Diyalog Tonu Düzeltme (OCR tekrarlamadan mevcut balonları/metinleri profesyonelce yeniden yazar)
+app.post('/api/ai/refine-dialogue', async (req, res) => {
+  try {
+    const originals = Array.isArray(req.body?.originals)
+      ? req.body.originals.map((s: unknown) => sanitizeString(s, 4000))
+      : [];
+    const draftTranslations = Array.isArray(req.body?.draftTranslations)
+      ? req.body.draftTranslations.map((s: unknown) => sanitizeString(s, 4000))
+      : [];
+    const targetLang = sanitizeString(req.body?.targetLang || 'tr', 16);
+    const sourceLang = sanitizeString(req.body?.sourceLang || 'auto', 16);
+    const style = sanitizeString(req.body?.style || 'dogal', 20);
+    const apiConfig = extractRuntimeConfig(req);
+
+    if (originals.length === 0) {
+      res.status(400).json({ error: 'Düzeltilecek metin veya balon bulunamadı.' });
+      return;
+    }
+    if (originals.length > 60) {
+      res.status(400).json({ error: 'Tek seferde en fazla 60 blok düzeltilebilir.' });
+      return;
+    }
+
+    const gKeys = getGeminiKeys(apiConfig);
+    if (gKeys.length === 0) {
+      res.status(400).json({
+        error: 'AI bağlam ve ton düzeltme için GEMINI_API_KEY tanımlı olmalıdır.',
+      });
+      return;
+    }
+
+    const refined = await geminiRefineNovelBatch(
+      originals,
+      draftTranslations,
+      targetLang,
+      sourceLang,
+      style,
+      gKeys[0],
+      apiConfig
+    );
+
+    res.json({
+      ok: true,
+      translations: refined,
+      engine: `ai-baglam(${apiConfig?.aiTone || 'cizgi-roman-konusma'})`,
     });
   } catch (err) {
     const info = getRouteError(err);

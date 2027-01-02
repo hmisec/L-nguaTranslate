@@ -67,6 +67,14 @@
   document.getElementById('cfg-floating').checked = libreCfg.showFloatingButton;
   document.getElementById('cfg-img-hover').checked = libreCfg.showImageOverlayButton;
   document.getElementById('cfg-history').checked = libreCfg.saveHistory;
+  const cfgNovelModeEl = document.getElementById('cfg-novel-mode');
+  const cfgContextCorrEl = document.getElementById('cfg-context-correction');
+  const cfgAiToneEl = document.getElementById('cfg-ai-tone');
+  const cfgCustomGlossaryEl = document.getElementById('cfg-custom-glossary');
+  if (cfgNovelModeEl) cfgNovelModeEl.checked = geminiCfg.novelMode !== false;
+  if (cfgContextCorrEl) cfgContextCorrEl.checked = Boolean(geminiCfg.contextCorrection);
+  if (cfgAiToneEl) cfgAiToneEl.value = geminiCfg.aiTone || 'cizgi-roman-konusma';
+  if (cfgCustomGlossaryEl) cfgCustomGlossaryEl.value = geminiCfg.customGlossaryPrompt || '';
 
   async function renderChainStatus() {
     const wrap = document.getElementById('cfg-chain-list');
@@ -118,6 +126,13 @@
         const ts = meta.updatedAt ? new Date(meta.updatedAt).toLocaleString('tr-TR') : '';
         infoEl.textContent = `${activePrefix} · Kasa: Şifreli kayıtlı (${meta.alg})${ts ? ' · ' + ts : ''}`;
       }
+    }
+    const novelInfoEl = document.getElementById('cfg-novel-info');
+    if (novelInfoEl && globalThis.LinguaGemini) {
+      const gMeta = await LinguaGemini.getEncryptedKeyMeta();
+      novelInfoEl.textContent = gMeta.exists
+        ? `Gemini anahtarı: Şifreli kayıtlı (${gMeta.alg}).`
+        : 'Gemini anahtarı: Yok (eklerseniz AI Vision OCR ve AI Bağlam Düzeltme aktifleşir).';
     }
     await renderChainStatus();
   }
@@ -483,7 +498,9 @@
         await LinguaLibre.saveEncryptedApiKey(enteredLibreKey);
         document.getElementById('cfg-libre-key').value = '';
       }
+      const stored = await browser.storage.local.get(['linguaSettings']);
       const next = {
+        ...(stored.linguaSettings || {}),
         libreUrl: normalizedUrl,
         model: cfgModelEl ? (cfgModelEl.value.trim() || LinguaGemini.DEFAULT_MODEL) : LinguaGemini.DEFAULT_MODEL,
         targetLang: cfgTgtLang.value,
@@ -507,6 +524,51 @@
       status.textContent = err.message || String(err);
     }
   });
+
+  const saveNovelBtn = document.getElementById('cfg-save-novel');
+  if (saveNovelBtn) {
+    saveNovelBtn.addEventListener('click', async () => {
+      const info = document.getElementById('cfg-novel-info');
+      try {
+        const keyInput = document.getElementById('cfg-gemini-keys');
+        const rawKey = keyInput ? keyInput.value.trim() : '';
+        if (rawKey && globalThis.LinguaGemini) {
+          await LinguaGemini.saveEncryptedApiKey(rawKey);
+          keyInput.value = '';
+        }
+        const stored = await browser.storage.local.get(['linguaSettings']);
+        const next = {
+          ...(stored.linguaSettings || {}),
+          novelMode: cfgNovelModeEl ? cfgNovelModeEl.checked : true,
+          contextCorrection: cfgContextCorrEl ? cfgContextCorrEl.checked : false,
+          aiTone: cfgAiToneEl ? cfgAiToneEl.value : 'cizgi-roman-konusma',
+          customGlossaryPrompt: cfgCustomGlossaryEl ? cfgCustomGlossaryEl.value.trim().slice(0, 600) : '',
+        };
+        await browser.storage.local.set({ linguaSettings: next });
+        if (globalThis.LinguaRouter) await LinguaRouter.resetCooldowns();
+        await refreshVaultInfo();
+        if (info) {
+          info.textContent = rawKey
+            ? 'Roman & diyalog tonu kaydedildi ve Gemini anahtarı AES-GCM 256-bit ile şifrelendi.'
+            : 'Roman & diyalog tonu ayarları kaydedildi.';
+        }
+      } catch (err) {
+        if (info) info.textContent = err.message || String(err);
+      }
+    });
+  }
+
+  const clearGeminiBtn = document.getElementById('cfg-clear-gemini');
+  if (clearGeminiBtn) {
+    clearGeminiBtn.addEventListener('click', async () => {
+      if (globalThis.LinguaGemini) await LinguaGemini.clearEncryptedApiKey();
+      const keyInput = document.getElementById('cfg-gemini-keys');
+      if (keyInput) keyInput.value = '';
+      await refreshVaultInfo();
+      const info = document.getElementById('cfg-novel-info');
+      if (info) info.textContent = 'Gemini anahtarı kasadan silindi.';
+    });
+  }
 
   const presetLocalBtn = document.getElementById('cfg-preset-local');
   if (presetLocalBtn) {

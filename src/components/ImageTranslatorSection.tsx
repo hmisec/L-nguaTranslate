@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, Loader2, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Check, Copy, Download, Loader2, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react';
 import {
+  AI_TONE_OPTIONS,
+  AiTone,
   HistoryItem,
   ImageBlock,
   LANGUAGES,
@@ -9,6 +11,8 @@ import {
   drawTranslatedOverlay,
   getApiConfigHeaders,
   getLanguageName,
+  loadApiConfig,
+  saveApiConfig,
   urlToDataUrl,
 } from '../lib/languages';
 import { detectSpeechBubblesForOcr, type PreCropBubble } from '../lib/bubble-engine';
@@ -47,7 +51,14 @@ export function ImageTranslatorSection({
   const [smartBubbleDetect, setSmartBubbleDetect] = useState(true);
   const [skipWatermarks, setSkipWatermarks] = useState(true);
   const [useAiVision, setUseAiVision] = useState(false);
+  const [contextCorrection, setContextCorrection] = useState<boolean>(() =>
+    Boolean(loadApiConfig().contextCorrection)
+  );
+  const [aiTone, setAiTone] = useState<AiTone>(
+    () => (loadApiConfig().aiTone as AiTone) || 'cizgi-roman-konusma'
+  );
   const [retranslatingIdx, setRetranslatingIdx] = useState<number | null>(null);
+  const [refiningAll, setRefiningAll] = useState(false);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -224,6 +235,61 @@ export function ImageTranslatorSection({
     }
   }
 
+  function handleToggleContextCorrection(checked: boolean) {
+    setContextCorrection(checked);
+    const current = loadApiConfig();
+    saveApiConfig({ ...current, contextCorrection: checked });
+  }
+
+  function handleChangeAiTone(nextTone: AiTone) {
+    setAiTone(nextTone);
+    const current = loadApiConfig();
+    saveApiConfig({ ...current, aiTone: nextTone });
+  }
+
+  async function handleRefineAllWithAi() {
+    if (!result || result.blocks.length === 0) return;
+    setRefiningAll(true);
+    setError(null);
+    try {
+      const cfg = { ...loadApiConfig(), aiTone, contextCorrection: true };
+      const res = await fetch('/api/ai/refine-dialogue', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...getApiConfigHeaders(),
+        },
+        body: JSON.stringify({
+          originals: result.blocks.map((b) => b.original),
+          draftTranslations: result.blocks.map((b) => b.translated),
+          targetLang,
+          sourceLang: result.detectedLangCode || 'auto',
+          style: defaultStyle,
+          apiConfig: cfg,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'AI düzeltme başarısız.');
+      const nextTranslations: string[] = Array.isArray(data.translations) ? data.translations : [];
+      setResult((prev) => {
+        if (!prev) return prev;
+        const nextBlocks = prev.blocks.map((b, i) => ({
+          ...b,
+          translated: nextTranslations[i] && nextTranslations[i].trim() ? nextTranslations[i] : b.translated,
+        }));
+        return {
+          ...prev,
+          blocks: nextBlocks,
+          translatedText: nextBlocks.map((b) => b.translated).join('\n'),
+        };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI düzeltme sırasında hata oluştu.');
+    } finally {
+      setRefiningAll(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -299,6 +365,30 @@ export function ImageTranslatorSection({
             />
             AI Vision OCR
           </label>
+
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/5 px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={contextCorrection}
+              onChange={(e) => handleToggleContextCorrection(e.target.checked)}
+              className="accent-indigo-600"
+            />
+            <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+            AI Bağlam Düzeltme
+          </label>
+
+          <select
+            value={aiTone}
+            onChange={(e) => handleChangeAiTone(e.target.value as AiTone)}
+            aria-label="Diyalog tonu"
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100"
+          >
+            {AI_TONE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                Ton: {opt.label}
+              </option>
+            ))}
+          </select>
 
           <button
             type="button"
@@ -480,8 +570,19 @@ export function ImageTranslatorSection({
       {/* Per-Bubble Editor */}
       {result && result.blocks.length > 0 && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522] p-5 space-y-3">
-          <div className="text-sm font-semibold text-slate-900 dark:text-white">
-            Konuşma Kutucukları ({result.blocks.length}) — Anında Düzenleyin
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-slate-900 dark:text-white">
+              Konuşma Kutucukları ({result.blocks.length}) — Anında Düzenleyin
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRefineAllWithAi()}
+              disabled={refiningAll}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50 cursor-pointer"
+            >
+              {refiningAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              {refiningAll ? 'Düzeltiliyor...' : 'AI ile Düzelt'}
+            </button>
           </div>
           <div className="grid gap-3 md:grid-cols-2">
             {result.blocks.map((b, idx) => {
