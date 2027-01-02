@@ -341,3 +341,149 @@ textarea {
   margin-bottom: 0;
 }
 
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.batch-hint {
+  margin-top: 12px;
+  margin-bottom: 0;
+}
+
+.batch-hint a {
+  color: var(--accent-2);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.batch-hint a:hover {
+  text-decoration: underline;
+}
+
+.batch-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.batch-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.25s ease;
+}
+
+.batch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.batch-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.batch-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.batch-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.batch-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.batch-badge.running {
+  background: rgba(99, 102, 241, 0.9);
+  color: #ffffff;
+}
+
+.batch-badge.done {
+  background: rgba(16, 185, 129, 0.9);
+  color: #052e16;
+}
+
+.batch-badge.error {
+  background: rgba(239, 68, 68, 0.92);
+  color: #ffffff;
+}
+
+.batch-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch-name {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-info {
+  font-size: 11px;
+  color: var(--muted);
+  min-height: 16px;
+  line-height: 1.4;
+}
+
+.batch-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.batch-actions .secondary-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  flex: 1;
+}
+
+

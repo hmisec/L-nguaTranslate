@@ -17,6 +17,7 @@
           <button class="nav-btn active" data-section="anasayfa" type="button">Ana Sayfa</button>
           <button class="nav-btn" data-section="metin" type="button">Metin Çevirisi</button>
           <button class="nav-btn" data-section="gorsel" type="button">Görsel Çevirisi</button>
+          <button class="nav-btn" data-section="toplu-gorsel" type="button">Toplu Fotoğraf (100+)</button>
           <button class="nav-btn" data-section="ekran" type="button">Ekran Görüntüsü Çevirisi</button>
           <button class="nav-btn" data-section="sayfa" type="button">Web Sayfası Çevirisi</button>
           <button class="nav-btn" data-section="pdf" type="button">PDF Çevirisi</button>
@@ -58,6 +59,10 @@
             <button class="card action-card" data-goto="gorsel" type="button">
               <strong>Görsel Çevirisi</strong>
               <span>OCR ile fotoğraf üzerindeki metinleri düzeni koruyarak çevir</span>
+            </button>
+            <button class="card action-card" data-goto="toplu-gorsel" type="button">
+              <strong>Toplu Fotoğraf Çevirisi (100+)</strong>
+              <span>Yüzlerce görseli orijinal isimlerini koruyarak çevir ve ZIP indir</span>
             </button>
             <button class="card action-card" data-goto="ekran" type="button">
               <strong>Ekran Görüntüsü Çevirisi</strong>
@@ -128,6 +133,95 @@
             <div class="meta">Çıkarılan ve Çevrilen Metin</div>
             <div id="opt-img-text" class="output"></div>
           </div>
+        </section>
+
+        <section id="sec-toplu-gorsel" class="page">
+          <h1>Toplu Fotoğraf Çevirisi (100+)</h1>
+          <p class="lead">
+            Aynı anda onlarca veya yüzlerce fotoğrafı seçip aktif çeviri motorunuzla (DeepL / MyMemory / yerel Docker LibreTranslate + kotasız Tesseract.js OCR) toplu çevirebilir, orijinal dosya adlarını (Türkçe karakterler dahil) koruyarak tek ZIP olarak indirebilirsiniz.
+          </p>
+
+          <div class="card">
+            <div class="upload-bar">
+              <label class="file-btn primary-btn">
+                Fotoğrafları Seç (Çoklu)
+                <input id="batch-img-input" type="file" multiple accept="image/*" hidden />
+              </label>
+              <label class="file-btn secondary-btn">
+                Klasör Seç
+                <input id="batch-folder-input" type="file" multiple webkitdirectory accept="image/*" hidden />
+              </label>
+              <button id="batch-clear-btn" class="secondary-btn" type="button">Listeyi Temizle</button>
+            </div>
+
+            <div class="toolbar">
+              <label class="inline-field">
+                <span>Hedef Dil</span>
+                <select id="batch-tgt-lang"></select>
+              </label>
+              <label class="inline-field">
+                <span>Stil</span>
+                <select id="batch-style">
+                  <option value="dogal">Doğal</option>
+                  <option value="resmi">Resmi</option>
+                  <option value="gunluk">Günlük</option>
+                  <option value="akademik">Akademik</option>
+                  <option value="teknik">Teknik</option>
+                </select>
+              </label>
+              <label class="inline-field">
+                <span>Çıktı Formatı</span>
+                <select id="batch-format">
+                  <option value="original">Orijinaliyle Aynı</option>
+                  <option value="png">PNG</option>
+                  <option value="jpeg">JPEG</option>
+                  <option value="webp">WebP</option>
+                </select>
+              </label>
+              <label class="checkbox-row">
+                <input id="batch-keep-name" type="checkbox" checked />
+                <span>Orijinal dosya adıyla kaydet</span>
+              </label>
+            </div>
+
+            <div class="btn-row">
+              <button id="batch-start-btn" class="primary-btn" type="button">Toplu Çeviriyi Başlat</button>
+              <button id="batch-pause-btn" class="secondary-btn" type="button" disabled>Duraklat</button>
+              <button id="batch-cancel-btn" class="secondary-btn" type="button" disabled>İptal</button>
+              <button id="batch-zip-btn" class="primary-btn" type="button" disabled>Tümünü ZIP İndir</button>
+              <button id="batch-dl-each-btn" class="secondary-btn" type="button" disabled>Tek Tek İndir</button>
+            </div>
+
+            <p class="meta batch-hint">
+              Bilgisayarınızda doğrudan özel bir klasöre kaydetmek isterseniz, masaüstü/web uygulaması çalışıyorken
+              <a id="batch-open-desktop" href="http://127.0.0.1:3000/?section=toplu-gorsel" target="_blank" rel="noopener noreferrer">LINGUA AI Masaüstü Panelini Aç</a>
+              bağlantısını da kullanabilirsiniz.
+            </p>
+          </div>
+
+          <div class="kpi-row batch-kpis">
+            <div class="card">
+              <div class="kpi-label">Toplam</div>
+              <div id="batch-kpi-total" class="kpi-value">0</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Tamamlanan</div>
+              <div id="batch-kpi-done" class="kpi-value">0</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Hatalı</div>
+              <div id="batch-kpi-err" class="kpi-value">0</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div id="batch-status" class="meta">Henüz fotoğraf seçilmedi.</div>
+            <div class="batch-progress-track">
+              <div id="batch-progress-bar" class="batch-progress-bar"></div>
+            </div>
+          </div>
+
+          <div id="batch-list" class="batch-grid"></div>
         </section>
 
         <section id="sec-ekran" class="page">
@@ -342,9 +436,11 @@
     <script src="vendor/tesseract/tesseract.min.js"></script>
     <script src="ocr-service.js"></script>
     <script src="translation.js"></script>
+    <script src="vendor/jszip.min.js"></script>
     <script src="image-translation.js"></script>
     <script src="screenshot.js"></script>
     <script src="pdf-translation.js"></script>
+    <script src="batch-images.js"></script>
     <script src="options.js"></script>
   </body>
 </html>

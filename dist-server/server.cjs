@@ -1812,6 +1812,7 @@ var EXTENSION_FILES = [
   "vendor/tesseract/tesseract.min.js",
   "vendor/tesseract/worker.min.js",
   "vendor/tesseract/tesseract-core-simd-lstm.wasm.js",
+  "vendor/jszip.min.js",
   "service-worker.js",
   "background.js",
   "content.js",
@@ -1819,6 +1820,7 @@ var EXTENSION_FILES = [
   "gemini-service.js",
   "translation.js",
   "image-translation.js",
+  "batch-images.js",
   "screenshot.js",
   "pdf-translation.js",
   "popup.html",
@@ -2949,6 +2951,9 @@ app.get("/api/desktop/download", (_req, res) => {
   const singleFiles = [
     "package.json",
     "package-lock.json",
+    "pnpm-workspace.yaml",
+    "tsconfig.base.json",
+    "firebase-applet-config.json",
     "electron-builder.json",
     "index.html",
     "vite.config.ts",
@@ -2972,7 +2977,7 @@ app.get("/api/desktop/download", (_req, res) => {
     const normalized = entry.name.replace(/\\/g, "/");
     return normalized.includes("node_modules/") || normalized.includes(".git/") || normalized.includes("assets/aistudio/") || normalized.startsWith(".env") || normalized.endsWith(".env");
   };
-  const dirs = ["electron", "src", "extension", "public"];
+  const dirs = ["electron", "src", "packages", "server", "apps", "extension", "public"];
   for (const dirName of dirs) {
     const fullDir = import_path.default.resolve(ROOT_DIR, dirName);
     if (fullDir.startsWith(ROOT_DIR + import_path.default.sep) && import_fs.default.existsSync(fullDir)) {
@@ -2985,6 +2990,61 @@ app.get("/api/desktop/download", (_req, res) => {
       archive.directory(fullBuilt, builtDir, (entry) => isSkippedEntry(entry) ? false : entry);
     }
   }
+  const rootStartBat = [
+    "@echo off",
+    "chcp 65001 >nul",
+    'cd /d "%~dp0"',
+    'if not exist "electron\\LINGUA-AI-Baslat.bat" (',
+    '  echo [HATA] Lutfen once ZIP dosyasina sag tiklayip "Tumunu Ayikla" diyerek bir klasore cikarin!',
+    "  pause",
+    "  exit /b 1",
+    ")",
+    'call "electron\\LINGUA-AI-Baslat.bat"',
+    ""
+  ].join("\r\n");
+  const rootExeBat = [
+    "@echo off",
+    "chcp 65001 >nul",
+    'cd /d "%~dp0"',
+    'if not exist "electron\\LINGUA-AI-EXE-Olustur.bat" (',
+    '  echo [HATA] Lutfen once ZIP dosyasina sag tiklayip "Tumunu Ayikla" diyerek bir klasore cikarin!',
+    "  pause",
+    "  exit /b 1",
+    ")",
+    'call "electron\\LINGUA-AI-EXE-Olustur.bat"',
+    ""
+  ].join("\r\n");
+  const quickGuide = [
+    "LINGUA AI \u2014 WINDOWS HIZLI KURULUM REHBERI",
+    "==========================================",
+    "",
+    "ONEMLI: Dosyalari ZIP penceresinin ICINDE cift tiklamayin!",
+    "",
+    'ADIM 1: Indirdiginiz ZIP dosyasina sag tiklayin -> "Tumunu Ayikla..." (Extract All) secin',
+    "        ve ornegin Masaustu\\LINGUA-AI klasorune cikarin.",
+    "",
+    "ADIM 2: Bilgisayarinizda Node.js LTS kurulu olsun (ucretsiz):",
+    "        https://nodejs.org",
+    "",
+    "ADIM 3: Cikardiginiz klasordeki su dosyalardan birine cift tiklayin:",
+    "        - BASLAT-LINGUA-AI.bat  -> Hemen uygulama penceresinde acar (kurulumsuz .exe gerekmez)",
+    "        - EXE-OLUSTUR.bat       -> release\\ klasorunde gercek Windows .exe kurulum dosyasi uretir",
+    "",
+    "IPUCU (ZIP OLMADAN EN KOLAY YOL):",
+    "Microsoft Edge veya Google Chrome ile LINGUA AI web adresini acin,",
+    'adres cubugunun sagindaki "Uygulama olarak yukle" simgesine tiklayin.',
+    "Bu yontem Node.js veya ZIP gerektirmez.",
+    "",
+    "TARAYICI EKLENTISI KURULUMU:",
+    "Chrome / Edge: chrome://extensions (veya edge://extensions) -> Gelistirici modunu ac",
+    '               -> "Paketlenmemis oge yukle" -> cikardiginiz "extension" klasorunu secin.',
+    'Firefox:       about:debugging#/runtime/this-firefox -> "Gecici Eklenti Yukle"',
+    "               -> extension\\manifest.json dosyasini secin.",
+    ""
+  ].join("\r\n");
+  archive.append(rootStartBat, { name: "BASLAT-LINGUA-AI.bat" });
+  archive.append(rootExeBat, { name: "EXE-OLUSTUR.bat" });
+  archive.append(quickGuide, { name: "KURULUM-REHBERI.txt" });
   archive.finalize();
 });
 async function startServer() {

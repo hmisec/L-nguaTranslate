@@ -171,6 +171,12 @@
   document.getElementById('tool-image').addEventListener('click', () => {
     browser.tabs.create({ url: browser.runtime.getURL('options.html#gorsel') });
   });
+  const batchImageBtn = document.getElementById('tool-batch-image');
+  if (batchImageBtn) {
+    batchImageBtn.addEventListener('click', () => {
+      browser.tabs.create({ url: browser.runtime.getURL('options.html#toplu-gorsel') });
+    });
+  }
   document.getElementById('tool-page').addEventListener('click', async () => {
     const tabs = await browser.tabs.query({ active: true, currentWindow: true });
     if (tabs && tabs[0]) {
