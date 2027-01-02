@@ -56,18 +56,39 @@ export interface RuntimeApiConfig {
   libreUrl?: string;
   libreKey?: string;
   lingvaUrl?: string;
+  allowCloudFallback?: boolean;
 }
 
+export interface DynamicLibreLanguage {
+  code: string;
+  name: string;
+  nameTr: string;
+  targets: string[];
+}
+
+export const DEFAULT_LOCAL_LIBRE_URL = 'http://127.0.0.1:5000';
 export const API_CONFIG_STORAGE_KEY = 'lingua_ai_api_config_v1';
 
 export function loadApiConfig(): RuntimeApiConfig {
   try {
     const raw = localStorage.getItem(API_CONFIG_STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as RuntimeApiConfig;
+    if (raw) {
+      const parsed = JSON.parse(raw) as RuntimeApiConfig;
+      return {
+        preferredEngine: parsed.preferredEngine || 'libretranslate',
+        libreUrl: parsed.libreUrl || DEFAULT_LOCAL_LIBRE_URL,
+        allowCloudFallback: typeof parsed.allowCloudFallback === 'boolean' ? parsed.allowCloudFallback : false,
+        ...parsed,
+      };
+    }
   } catch {
     // ignore
   }
-  return { preferredEngine: 'auto' };
+  return {
+    preferredEngine: 'libretranslate',
+    libreUrl: DEFAULT_LOCAL_LIBRE_URL,
+    allowCloudFallback: false,
+  };
 }
 
 export function saveApiConfig(cfg: RuntimeApiConfig): void {
@@ -80,9 +101,10 @@ export function saveApiConfig(cfg: RuntimeApiConfig): void {
 
 export function getApiConfigHeaders(): Record<string, string> {
   const cfg = loadApiConfig();
-  const hasAny = Object.values(cfg).some((v) =>
-    Array.isArray(v) ? v.length > 0 : Boolean(v && v !== 'auto')
-  );
+  const hasAny = Object.entries(cfg).some(([k, v]) => {
+    if (k === 'allowCloudFallback') return typeof v === 'boolean';
+    return Array.isArray(v) ? v.length > 0 : Boolean(v);
+  });
   if (!hasAny) return {};
   try {
     const bytes = new TextEncoder().encode(JSON.stringify(cfg));
@@ -94,6 +116,21 @@ export function getApiConfigHeaders(): Record<string, string> {
   } catch {
     return {};
   }
+}
+
+export function getEngineLabel(engine?: string): string {
+  const key = String(engine || 'libretranslate').toLowerCase();
+  if (key.includes('libretranslate')) return 'LibreTranslate (Yerel)';
+  if (key.startsWith('deepl')) return 'DeepL API';
+  if (key.startsWith('openai')) return 'OpenAI';
+  if (key.startsWith('gemini')) return 'Google Gemini';
+  if (key.startsWith('azure')) return 'Azure Translator';
+  if (key.startsWith('google_cloud')) return 'Google Cloud';
+  if (key.startsWith('google_translate') || key.startsWith('google_free')) return 'Google Translate';
+  if (key.startsWith('lingva')) return 'Lingva';
+  if (key.startsWith('mymemory')) return 'MyMemory';
+  if (key === 'cache') return 'Önbellek (LibreTranslate)';
+  return engine || 'LibreTranslate (Yerel)';
 }
 
 export const OCR_LANGUAGES: Array<{ code: string; name: string }> = [

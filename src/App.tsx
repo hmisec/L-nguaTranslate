@@ -35,6 +35,7 @@ import { DictionarySection } from './components/DictionarySection';
 import { HistorySection } from './components/HistorySection';
 import { SettingsSection } from './components/SettingsSection';
 import { usePwaInstall } from './hooks/usePwaInstall';
+import { useLibreStatus } from './hooks/useLibreStatus';
 
 const HISTORY_STORAGE_KEY = 'lingua_ai_history_v1';
 const SETTINGS_STORAGE_KEY = 'lingua_ai_settings_v1';
@@ -67,6 +68,7 @@ export default function App() {
   const [pendingSampleSrc, setPendingSampleSrc] = useState<string | null>(null);
   const [installNotice, setInstallNotice] = useState<string | null>(null);
   const { isInstalled, isOnline, install } = usePwaInstall();
+  const libre = useLibreStatus();
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     try {
@@ -286,14 +288,40 @@ export default function App() {
             </div>
           </div>
 
-          <a
-            href="/api/extension/download?target=firefox"
-            download="lingua-ai-firefox.zip"
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Uzantıyı İndir
-          </a>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void libre.refresh(true)}
+              title={libre.report?.message || 'LibreTranslate bağlantısını yeniden kontrol et'}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                libre.state === 'connected'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : libre.state === 'checking'
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  libre.state === 'connected'
+                    ? 'bg-emerald-500'
+                    : libre.state === 'checking'
+                      ? 'bg-amber-500 animate-pulse'
+                      : 'bg-rose-500'
+                }`}
+              />
+              <span className="hidden sm:inline">{libre.statusLabel}</span>
+            </button>
+
+            <a
+              href="/api/extension/download?target=firefox"
+              download="lingua-ai-firefox.zip"
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Uzantıyı İndir
+            </a>
+          </div>
         </header>
 
         <main className="flex-1 px-5 py-7 md:px-8 md:py-9 max-w-[1220px] w-full mx-auto">
@@ -308,6 +336,12 @@ export default function App() {
             <TextTranslatorSection
               defaultTargetLang={settings.targetLang}
               defaultStyle={settings.style}
+              libreState={libre.state}
+              libreStatusLabel={libre.statusLabel}
+              libreStatusMessage={libre.report?.message}
+              libreLanguages={libre.languages}
+              libreLanguagesError={libre.languagesError}
+              onRefreshLibre={() => void libre.refresh(true)}
               onAddHistory={addHistory}
               onToggleFavorite={toggleFavorite}
             />
@@ -371,7 +405,13 @@ export default function App() {
             />
           )}
           {section === 'ayarlar' && (
-            <SettingsSection settings={settings} onUpdateSettings={updateSettings} />
+            <SettingsSection
+              settings={settings}
+              onUpdateSettings={updateSettings}
+              libreStatus={libre.report}
+              libreState={libre.state}
+              onRefreshLibre={() => void libre.refresh(true)}
+            />
           )}
         </main>
       </div>

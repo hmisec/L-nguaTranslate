@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AppWindow, Check, Copy, Cpu, Download, FileCode2, Monitor, Save, ShieldCheck } from 'lucide-react';
+import { AppWindow, Check, Copy, Cpu, Download, FileCode2, Loader2, Monitor, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import {
   AppSettings,
+  DEFAULT_LOCAL_LIBRE_URL,
   LANGUAGES,
   RuntimeApiConfig,
   STYLE_OPTIONS,
@@ -10,6 +11,7 @@ import {
   saveApiConfig,
 } from '../lib/languages';
 import { usePwaInstall } from '../hooks/usePwaInstall';
+import type { LibreConnectionState, LibreStatusData } from '../hooks/useLibreStatus';
 
 interface ExtFileMeta {
   name: string;
@@ -33,9 +35,18 @@ interface HealthInfo {
 interface SettingsSectionProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  libreStatus?: LibreStatusData | null;
+  libreState?: LibreConnectionState;
+  onRefreshLibre?: () => void;
 }
 
-export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionProps) {
+export function SettingsSection({
+  settings,
+  onUpdateSettings,
+  libreStatus,
+  libreState = 'checking',
+  onRefreshLibre,
+}: SettingsSectionProps) {
   const [files, setFiles] = useState<ExtFileMeta[]>([]);
   const [selectedFile, setSelectedFile] = useState<string>('manifest.json');
   const [fileContent, setFileContent] = useState<string>('');
@@ -44,6 +55,8 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
   const [apiConfig, setApiConfig] = useState<RuntimeApiConfig>(() => loadApiConfig());
   const [apiSaved, setApiSaved] = useState(false);
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [testingLibre, setTestingLibre] = useState(false);
+  const [testResult, setTestResult] = useState<LibreStatusData | null>(null);
   const [pwaTip, setPwaTip] = useState(false);
   const { isInstallable, isInstalled, isDesktopApp, install } = usePwaInstall();
 
@@ -64,6 +77,33 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
     saveApiConfig(apiConfig);
     setApiSaved(true);
     setTimeout(() => setApiSaved(false), 1800);
+    onRefreshLibre?.();
+  }
+
+  async function handleTestLibre() {
+    saveApiConfig(apiConfig);
+    setTestingLibre(true);
+    setTestResult(null);
+    try {
+      const res = await fetch('/api/libre/status', { cache: 'no-store' });
+      const data = (await res.json()) as LibreStatusData;
+      setTestResult(data);
+      onRefreshLibre?.();
+    } catch {
+      setTestResult({
+        connected: false,
+        state: 'disconnected',
+        message: 'Arka uç bağlantı testi sırasında hata oluştu.',
+        baseUrl: apiConfig.libreUrl || DEFAULT_LOCAL_LIBRE_URL,
+        keyConfigured: Boolean(apiConfig.libreKey),
+        languagesCount: 0,
+        enTrSupported: false,
+        trEnSupported: false,
+        checkedAt: new Date().toISOString(),
+      });
+    } finally {
+      setTestingLibre(false);
+    }
   }
 
   useEffect(() => {
@@ -214,22 +254,74 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
             </div>
             <div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                Çeviri API’leri ve Motor Önceliği
+                Yerel LibreTranslate ve İsteğe Bağlı API Ayarları
               </h2>
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Uygulama içi API anahtarlarınızı buradan ekleyin (tarayıcınızda saklanır). Anahtar girmeseniz bile <strong>Google Translate (Ücretsiz)</strong>, <strong>Lingva</strong> ve <strong>MyMemory</strong> otomatik çalışır.
+                Varsayılan motor yerel Docker <strong>LibreTranslate</strong> (<code className="font-mono text-xs">{DEFAULT_LOCAL_LIBRE_URL}</code>) servisidir. Bulut yedeği kapalıyken çeviri metinleriniz üçüncü taraf servislere gönderilmez.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleSaveApiConfig}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
-          >
-            {apiSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
-            {apiSaved ? 'Kaydedildi' : 'API Ayarlarını Kaydet'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleTestLibre}
+              disabled={testingLibre}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-900 dark:text-white hover:border-indigo-500 disabled:opacity-50 cursor-pointer"
+            >
+              {testingLibre ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              Bağlantıyı Test Et
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveApiConfig}
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+            >
+              {apiSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+              {apiSaved ? 'Kaydedildi' : 'Ayarları Kaydet'}
+            </button>
+          </div>
         </div>
+
+        {(testResult || libreStatus) && (
+          <div
+            className={`rounded-lg border px-4 py-3 text-xs leading-relaxed ${
+              (testResult || libreStatus)?.connected
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            <div className="font-semibold">
+              {libreState === 'checking' && !testResult
+                ? 'LibreTranslate bağlantısı kontrol ediliyor...'
+                : (testResult || libreStatus)?.message}
+            </div>
+            {(testResult || libreStatus)?.connected && (
+              <div className="mt-1 opacity-85">
+                Adres: <code className="font-mono">{(testResult || libreStatus)?.baseUrl}</code> ·{' '}
+                {(testResult || libreStatus)?.languagesCount} dil · EN→TR:{' '}
+                {(testResult || libreStatus)?.enTrSupported ? 'Hazır' : 'Bulunamadı'} · TR→EN:{' '}
+                {(testResult || libreStatus)?.trEnSupported ? 'Hazır' : 'Bulunamadı'}
+              </div>
+            )}
+          </div>
+        )}
+
+        <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0D14] px-4 py-3 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(apiConfig.allowCloudFallback)}
+            onChange={(e) => setApiConfig({ ...apiConfig, allowCloudFallback: e.target.checked })}
+            className="mt-0.5 accent-indigo-600"
+          />
+          <div>
+            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              İsteğe bağlı bulut yedek motorlarına izin ver (Varsayılan: Kapalı)
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Kapalıyken tüm çeviri istekleri yalnızca yerel LibreTranslate adresine gider; üçüncü taraf API kullanılmaz.
+            </div>
+          </div>
+        </label>
 
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 border-t border-slate-100 dark:border-slate-800 pt-5">
           <div className="space-y-1.5">
@@ -237,11 +329,12 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
               Öncelikli Çeviri Motoru
             </label>
             <select
-              value={apiConfig.preferredEngine || 'auto'}
+              value={apiConfig.preferredEngine || 'libretranslate'}
               onChange={(e) => setApiConfig({ ...apiConfig, preferredEngine: e.target.value })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
             >
-              <option value="auto">Otomatik En İyi Zincir (Önerilen)</option>
+              <option value="libretranslate">LibreTranslate — Yerel Docker (Varsayılan)</option>
+              <option value="auto">Otomatik Zincir (Bulut izni gerekir)</option>
               <option value="deepl">DeepL API</option>
               <option value="openai">OpenAI / Groq / OpenRouter</option>
               <option value="gemini">Google Gemini</option>
@@ -250,7 +343,6 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
               <option value="google_free">Google Translate (Anahtarsız)</option>
               <option value="lingva">Lingva Translate (Anahtarsız)</option>
               <option value="mymemory">MyMemory API</option>
-              <option value="libretranslate">LibreTranslate</option>
             </select>
           </div>
 
@@ -380,13 +472,26 @@ export function SettingsSection({ settings, onUpdateSettings }: SettingsSectionP
 
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              LibreTranslate Sunucu URL
+              LibreTranslate Sunucu URL (Yerel Docker)
             </label>
             <input
               type="text"
-              placeholder={health?.libreUrl || 'http://127.0.0.1:5000'}
+              placeholder={health?.libreUrl || DEFAULT_LOCAL_LIBRE_URL}
               value={apiConfig.libreUrl || ''}
               onChange={(e) => setApiConfig({ ...apiConfig, libreUrl: e.target.value })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              LibreTranslate API Anahtarı (İsteğe bağlı)
+            </label>
+            <input
+              type="password"
+              placeholder="Yerel Docker için boş bırakın"
+              value={apiConfig.libreKey || ''}
+              onChange={(e) => setApiConfig({ ...apiConfig, libreKey: e.target.value })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
             />
           </div>

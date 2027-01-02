@@ -15,6 +15,7 @@ export interface RuntimeApiConfig {
   lingvaUrl?: string;
   preferredEngine?: string;
   providerOrder?: string[];
+  allowCloudFallback?: boolean;
 }
 
 export class ProviderApiError extends Error {
@@ -102,29 +103,41 @@ export function parseKeyList(raw: string | string[] | undefined): string[] {
 
 export function normalizeAllCapsForTranslation(text: string): string {
   const s = String(text || '').trim();
-  const letters = s.match(/[A-Za-z\u00C0-\u024F\u0400-\u04FF]/g);
+  const letters = s.match(/[A-Za-zÇĞİÖŞÜçğıöşü\u00C0-\u024F\u0400-\u04FF]/g);
   if (!letters || letters.length < 4) return s;
   const upperCount = letters.filter((ch) => ch === ch.toUpperCase() && ch !== ch.toLowerCase()).length;
   if (upperCount / letters.length < 0.85) return s;
-  const lower = s.toLowerCase();
+  const isTr = /[ÇĞİÖŞÜ]/.test(s);
+  const lower = isTr ? s.toLocaleLowerCase('tr-TR') : s.toLowerCase();
+  const up = (ch: string) => (isTr ? ch.toLocaleUpperCase('tr-TR') : ch.toUpperCase());
   return lower.replace(
-    /(^|[.!?]\s+)([a-z\u00e0-\u024f\u0430-\u044f])/g,
-    (_, pre: string, ch: string) => pre + ch.toUpperCase()
+    /(^|[.!?]\s+|\n)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu,
+    (_, pre: string, ch: string) => pre + up(ch)
   );
 }
 
 export function polishTranslatedText(text: string, targetLang: string): string {
-  let s = String(text || '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s+([.,!?;:…])/g, '$1')
-    .replace(/\.{3,}/g, '…')
-    .replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, '$1 $2')
-    .trim();
-  if (!s) return s;
   const isTr = String(targetLang || '').toLowerCase().startsWith('tr');
   const up = (ch: string) => (isTr ? ch.toLocaleUpperCase('tr-TR') : ch.toUpperCase());
-  s = s.replace(/(^|[.!?…]\s+)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu, (_, pre: string, ch: string) => pre + up(ch));
-  return s;
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => {
+      const s = line
+        .replace(/[ \t\f\v]+/g, ' ')
+        .replace(/\s+([.,!?;:…])/g, '$1')
+        .replace(/\.{3,}/g, '…')
+        .replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, '$1 $2')
+        .trim();
+      if (!s) return '';
+      return s.replace(
+        /(^|[.!?…]\s+)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu,
+        (_, pre: string, ch: string) => pre + up(ch)
+      );
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 const MAX_TEXT_CACHE = 1500;

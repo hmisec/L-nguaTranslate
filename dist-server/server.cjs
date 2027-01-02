@@ -109,23 +109,29 @@ function parseKeyList(raw) {
 }
 function normalizeAllCapsForTranslation(text) {
   const s = String(text || "").trim();
-  const letters = s.match(/[A-Za-z\u00C0-\u024F\u0400-\u04FF]/g);
+  const letters = s.match(/[A-Za-zÇĞİÖŞÜçğıöşü\u00C0-\u024F\u0400-\u04FF]/g);
   if (!letters || letters.length < 4) return s;
   const upperCount = letters.filter((ch) => ch === ch.toUpperCase() && ch !== ch.toLowerCase()).length;
   if (upperCount / letters.length < 0.85) return s;
-  const lower = s.toLowerCase();
+  const isTr = /[ÇĞİÖŞÜ]/.test(s);
+  const lower = isTr ? s.toLocaleLowerCase("tr-TR") : s.toLowerCase();
+  const up = (ch) => isTr ? ch.toLocaleUpperCase("tr-TR") : ch.toUpperCase();
   return lower.replace(
-    /(^|[.!?]\s+)([a-z\u00e0-\u024f\u0430-\u044f])/g,
-    (_, pre, ch) => pre + ch.toUpperCase()
+    /(^|[.!?]\s+|\n)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu,
+    (_, pre, ch) => pre + up(ch)
   );
 }
 function polishTranslatedText(text, targetLang) {
-  let s = String(text || "").replace(/\s+/g, " ").replace(/\s+([.,!?;:…])/g, "$1").replace(/\.{3,}/g, "\u2026").replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, "$1 $2").trim();
-  if (!s) return s;
   const isTr = String(targetLang || "").toLowerCase().startsWith("tr");
   const up = (ch) => isTr ? ch.toLocaleUpperCase("tr-TR") : ch.toUpperCase();
-  s = s.replace(/(^|[.!?…]\s+)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu, (_, pre, ch) => pre + up(ch));
-  return s;
+  return String(text || "").replace(/\r\n/g, "\n").split("\n").map((line) => {
+    const s = line.replace(/[ \t\f\v]+/g, " ").replace(/\s+([.,!?;:…])/g, "$1").replace(/\.{3,}/g, "\u2026").replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, "$1 $2").trim();
+    if (!s) return "";
+    return s.replace(
+      /(^|[.!?…]\s+)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu,
+      (_, pre, ch) => pre + up(ch)
+    );
+  }).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 var MAX_TEXT_CACHE = 1500;
 var textCache = /* @__PURE__ */ new Map();
@@ -593,6 +599,634 @@ async function lingvaTranslateBatch(items, targetLang, sourceLang = "auto", base
   return { translations: results, detectedLangCode };
 }
 
+// libre-translate.ts
+var DEFAULT_LIBRE_URL = "http://127.0.0.1:5000";
+var LIBRE_STATUS_TIMEOUT_MS = 4500;
+var LIBRE_TRANSLATE_TIMEOUT_MS = 25e3;
+var LIBRE_MAX_TEXT_LENGTH = 12e3;
+var LIBRE_PARAGRAPH_CHUNK_CHARS = 1800;
+var LibreTranslateError = class extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = "LibreTranslateError";
+    this.status = status;
+    this.code = code;
+  }
+};
+function resolveLibreConfig(apiConfig) {
+  const rawUrl = String(
+    apiConfig?.libreUrl || process.env.LIBRETRANSLATE_URL || DEFAULT_LIBRE_URL
+  ).trim();
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new LibreTranslateError(
+      400,
+      "INVALID_URL",
+      "LibreTranslate adresi ge\xE7erli de\u011Fil. \xD6rnek: http://127.0.0.1:5000"
+    );
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new LibreTranslateError(
+      400,
+      "INVALID_URL",
+      "LibreTranslate adresi yaln\u0131zca http:// veya https:// ile ba\u015Flayabilir."
+    );
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  const baseUrl = `${parsed.origin}${cleanPath}`;
+  const isLocalhost = /^(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)$/i.test(parsed.hostname);
+  const customKey = String(apiConfig?.libreKey || "").trim();
+  const envKey = String(process.env.LIBRETRANSLATE_API_KEY || "").trim();
+  const apiKey = customKey || envKey;
+  return { baseUrl, apiKey, isLocalhost };
+}
+function classifyNetworkError(err, cfg) {
+  if (err instanceof LibreTranslateError) return err;
+  const errObj = err;
+  const causeCode = String(errObj?.cause?.code || "");
+  const msg = String(errObj?.message || "");
+  const causeMsg = String(errObj?.cause?.message || "");
+  const combined = `${causeCode} ${msg} ${causeMsg}`;
+  if (errObj?.name === "AbortError" || /abort|timeout|ETIMEDOUT/i.test(combined)) {
+    return new LibreTranslateError(
+      504,
+      "TIMEOUT",
+      "LibreTranslate yan\u0131t vermedi (zaman a\u015F\u0131m\u0131). Docker konteyneri yo\u011Fun olabilir veya ba\u015Flat\u0131l\u0131yor olabilir."
+    );
+  }
+  if (/ECONNREFUSED|connection refused/i.test(combined)) {
+    return new LibreTranslateError(
+      503,
+      "DOCKER_OFFLINE",
+      cfg.isLocalhost ? `Yerel LibreTranslate servisine ba\u011Flan\u0131lamad\u0131 (${cfg.baseUrl}). Docker Desktop ve "lingua-libretranslate" konteynerinin \xE7al\u0131\u015Ft\u0131\u011F\u0131n\u0131 kontrol edin.` : `LibreTranslate sunucusu ba\u011Flant\u0131y\u0131 reddetti (${cfg.baseUrl}). Sunucunun a\xE7\u0131k oldu\u011Funu kontrol edin.`
+    );
+  }
+  if (/ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|fetch failed/i.test(combined)) {
+    return new LibreTranslateError(
+      503,
+      "UNREACHABLE",
+      cfg.isLocalhost ? `LibreTranslate servisine ula\u015F\u0131lam\u0131yor (${cfg.baseUrl}). Docker konteynerinin \xE7al\u0131\u015Ft\u0131\u011F\u0131ndan ve port ayar\u0131n\u0131n (5000) do\u011Fru oldu\u011Fundan emin olun.` : `LibreTranslate adresine ula\u015F\u0131lam\u0131yor (${cfg.baseUrl}). \u0130nternet ba\u011Flant\u0131s\u0131n\u0131 veya sunucu adresini kontrol edin.`
+    );
+  }
+  return new LibreTranslateError(
+    502,
+    "UNREACHABLE",
+    `LibreTranslate servisine ba\u011Flan\u0131lamad\u0131 (${cfg.baseUrl}). Docker konteynerini kontrol edip tekrar deneyin.`
+  );
+}
+function mapHttpError(status, rawError, cfg) {
+  if (/not supported|language pair|is not supported/i.test(rawError)) {
+    return new LibreTranslateError(
+      400,
+      "UNSUPPORTED_PAIR",
+      "Se\xE7ilen dil \xE7ifti bu LibreTranslate sunucusunda desteklenmiyor. Farkl\u0131 bir dil \xE7ifti se\xE7in."
+    );
+  }
+  if (/api key|portal\.libretranslate/i.test(rawError) || status === 401 || status === 403) {
+    return new LibreTranslateError(
+      403,
+      "AUTH_REQUIRED",
+      cfg.isLocalhost ? "LibreTranslate sunucusu API anahtar\u0131 istiyor. Ayarlar b\xF6l\xFCm\xFCnden anahtar\u0131 girin veya Docker \xFCzerinde anahtars\u0131z \xE7al\u0131\u015Ft\u0131r\u0131n." : "Bu LibreTranslate sunucusu API anahtar\u0131 gerektiriyor. Yerel Docker adresini (http://127.0.0.1:5000) kullan\u0131n veya API anahtar\u0131 ekleyin."
+    );
+  }
+  if (status === 404) {
+    return new LibreTranslateError(
+      404,
+      "ENDPOINT_NOT_FOUND",
+      `LibreTranslate adresi do\u011Fru g\xF6r\xFCnm\xFCyor (${cfg.baseUrl}). /translate ve /languages u\xE7 noktalar\u0131 bulunamad\u0131.`
+    );
+  }
+  if (status === 413) {
+    return new LibreTranslateError(
+      413,
+      "TEXT_TOO_LONG",
+      "Metin tek seferde \xE7evrilemeyecek kadar uzun. L\xFCtfen metni daha k\u0131sa par\xE7alara b\xF6lerek deneyin."
+    );
+  }
+  if (status === 429) {
+    return new LibreTranslateError(
+      429,
+      "RATE_LIMIT",
+      "LibreTranslate istek s\u0131n\u0131r\u0131 a\u015F\u0131ld\u0131. Birka\xE7 saniye bekleyip tekrar deneyin."
+    );
+  }
+  if (status >= 500) {
+    return new LibreTranslateError(
+      502,
+      "SERVER_ERROR",
+      "LibreTranslate sunucusunda ge\xE7ici bir sorun olu\u015Ftu. Birka\xE7 saniye sonra tekrar deneyin."
+    );
+  }
+  return new LibreTranslateError(
+    status || 500,
+    "TRANSLATION_FAILED",
+    rawError ? `\xC7eviri tamamlanamad\u0131: ${rawError.slice(0, 180)}` : "\xC7eviri i\u015Flemi tamamlanamad\u0131. L\xFCtfen tekrar deneyin."
+  );
+}
+function normalizeLibreCode(code) {
+  const norm = normalizeLangCode(code);
+  if (!norm) return "auto";
+  return norm;
+}
+function normalizeUpperForLibre(text, sourceLang) {
+  const s = String(text || "");
+  const letters = s.match(/[A-Za-zÇĞİÖŞÜçğıöşü\u00C0-\u024F\u0400-\u04FF]/g);
+  if (!letters || letters.length < 4) return s;
+  const upperCount = letters.filter((ch) => ch === ch.toUpperCase() && ch !== ch.toLowerCase()).length;
+  if (upperCount / letters.length < 0.85) return s;
+  const isTrSource = sourceLang === "tr" || /[ÇĞİÖŞÜ]/.test(s);
+  const lower = isTrSource ? s.toLocaleLowerCase("tr-TR") : s.toLowerCase();
+  const toUp = (ch) => isTrSource ? ch.toLocaleUpperCase("tr-TR") : ch.toUpperCase();
+  return lower.replace(
+    /(^|[.!?]\s+|\n)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu,
+    (_, pre, ch) => pre + toUp(ch)
+  );
+}
+function polishPreservingParagraphs(text, targetLang) {
+  const isTr = String(targetLang || "").toLowerCase().startsWith("tr");
+  const toUp = (ch) => isTr ? ch.toLocaleUpperCase("tr-TR") : ch.toUpperCase();
+  return String(text || "").replace(/\r\n/g, "\n").split("\n").map((line) => {
+    const cleaned = line.replace(/[ \t\f\v]+/g, " ").replace(/\s+([.,!?;:…])/g, "$1").replace(/\.{3,}/g, "\u2026").replace(/([.,!?;:])([^\s.,!?;:…)"'\]\d])/g, "$1 $2").trim();
+    if (!cleaned) return "";
+    return cleaned.replace(
+      /(^|[.!?…]\s+)([a-zçğıöşü\u00e0-\u024f\u0430-\u044f])/gu,
+      (_, pre, ch) => pre + toUp(ch)
+    );
+  }).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+var LANG_CACHE_TTL_MS = 3e4;
+var langCache = /* @__PURE__ */ new Map();
+function sortLanguagesWithPriority(list) {
+  const rank = (code) => {
+    if (code === "en") return 0;
+    if (code === "tr") return 1;
+    return 2;
+  };
+  return [...list].sort((a, b) => {
+    const ra = rank(a.code);
+    const rb = rank(b.code);
+    if (ra !== rb) return ra - rb;
+    return a.nameTr.localeCompare(b.nameTr, "tr");
+  });
+}
+async function fetchLibreLanguages(apiConfig, options) {
+  const cfg = resolveLibreConfig(apiConfig);
+  const cached = langCache.get(cfg.baseUrl);
+  if (!options?.forceRefresh && cached && Date.now() - cached.fetchedAt < LANG_CACHE_TTL_MS) {
+    return { baseUrl: cfg.baseUrl, languages: cached.languages };
+  }
+  const controller = new AbortController();
+  const timeoutMs = options?.timeoutMs ?? LIBRE_STATUS_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${cfg.baseUrl}/languages`, {
+      method: "GET",
+      headers: { Accept: "application/json; charset=utf-8" },
+      signal: controller.signal
+    });
+    const rawText = await response.text();
+    if (!response.ok) {
+      let errMsg = "";
+      try {
+        const errJson = JSON.parse(rawText);
+        errMsg = String(errJson.error || errJson.message || "");
+      } catch {
+        errMsg = rawText.slice(0, 200);
+      }
+      throw mapHttpError(response.status, errMsg, cfg);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      throw new LibreTranslateError(
+        502,
+        "INVALID_RESPONSE",
+        "LibreTranslate dil listesi i\xE7in ge\xE7ersiz bir yan\u0131t d\xF6nd\xFCrd\xFC."
+      );
+    }
+    if (!Array.isArray(parsed)) {
+      throw new LibreTranslateError(
+        502,
+        "INVALID_RESPONSE",
+        "LibreTranslate dil listesi beklenen bi\xE7imde de\u011Fil."
+      );
+    }
+    const mapped = parsed.filter(
+      (item) => Boolean(item && typeof item === "object" && typeof item.code === "string")
+    ).map((item) => {
+      const code = String(item.code).trim();
+      const name = String(item.name || code.toUpperCase()).trim();
+      const nameTr = getLangNameTr(code) !== code.toUpperCase() ? getLangNameTr(code) : name;
+      const targets = Array.isArray(item.targets) ? item.targets.map((t) => String(t).trim()).filter(Boolean) : [];
+      return { code, name, nameTr, targets };
+    });
+    if (mapped.length === 0) {
+      throw new LibreTranslateError(
+        502,
+        "INVALID_RESPONSE",
+        "LibreTranslate sunucusunda kullan\u0131labilir dil bulunamad\u0131."
+      );
+    }
+    const sorted = sortLanguagesWithPriority(mapped);
+    langCache.set(cfg.baseUrl, { fetchedAt: Date.now(), languages: sorted });
+    return { baseUrl: cfg.baseUrl, languages: sorted };
+  } catch (err) {
+    throw classifyNetworkError(err, cfg);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function checkLibreStatus(apiConfig) {
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  let cfg;
+  try {
+    cfg = resolveLibreConfig(apiConfig);
+  } catch (err) {
+    const e = err instanceof LibreTranslateError ? err : new LibreTranslateError(400, "INVALID_URL", "Ge\xE7ersiz adres.");
+    return {
+      connected: false,
+      state: "error",
+      code: e.code,
+      message: e.message,
+      baseUrl: String(apiConfig?.libreUrl || process.env.LIBRETRANSLATE_URL || DEFAULT_LIBRE_URL),
+      keyConfigured: false,
+      languagesCount: 0,
+      enTrSupported: false,
+      trEnSupported: false,
+      checkedAt
+    };
+  }
+  try {
+    const { languages } = await fetchLibreLanguages(apiConfig, {
+      forceRefresh: true,
+      timeoutMs: LIBRE_STATUS_TIMEOUT_MS
+    });
+    const enLang = languages.find((l) => l.code === "en");
+    const trLang = languages.find((l) => l.code === "tr");
+    const enTrSupported = Boolean(enLang && trLang && (enLang.targets.length === 0 || enLang.targets.includes("tr")));
+    const trEnSupported = Boolean(trLang && enLang && (trLang.targets.length === 0 || trLang.targets.includes("en")));
+    return {
+      connected: true,
+      state: "connected",
+      message: "LibreTranslate ba\u011Fl\u0131 ve \xE7eviriye haz\u0131r.",
+      baseUrl: cfg.baseUrl,
+      keyConfigured: Boolean(cfg.apiKey),
+      languagesCount: languages.length,
+      enTrSupported,
+      trEnSupported,
+      checkedAt
+    };
+  } catch (err) {
+    const e = classifyNetworkError(err, cfg);
+    let state = "disconnected";
+    if (e.code === "TIMEOUT") state = "timeout";
+    else if (e.code === "INVALID_RESPONSE") state = "invalid_response";
+    else if (e.code === "AUTH_REQUIRED" || e.code === "ENDPOINT_NOT_FOUND" || e.code === "SERVER_ERROR") state = "error";
+    return {
+      connected: false,
+      state,
+      code: e.code,
+      message: e.message,
+      baseUrl: cfg.baseUrl,
+      keyConfigured: Boolean(cfg.apiKey),
+      languagesCount: 0,
+      enTrSupported: false,
+      trEnSupported: false,
+      checkedAt
+    };
+  }
+}
+function isLanguagePairSupported(languages, sourceCode, targetCode) {
+  const src = normalizeLibreCode(sourceCode);
+  const tgt = normalizeLibreCode(targetCode);
+  if (!tgt || tgt === "auto") return false;
+  const tgtInfo = languages.find((l) => l.code === tgt);
+  if (!tgtInfo) return false;
+  if (src === "auto") return true;
+  const srcInfo = languages.find((l) => l.code === src);
+  if (!srcInfo) return false;
+  if (srcInfo.targets.length > 0) {
+    return srcInfo.targets.includes(tgt);
+  }
+  return true;
+}
+async function ensureLanguagePairSupported(cfg, sourceCode, targetCode, apiConfig) {
+  const cached = langCache.get(cfg.baseUrl);
+  let languages = cached?.languages;
+  if (!languages) {
+    try {
+      const loaded = await fetchLibreLanguages(apiConfig, { timeoutMs: LIBRE_STATUS_TIMEOUT_MS });
+      languages = loaded.languages;
+    } catch {
+      return;
+    }
+  }
+  if (!languages || languages.length === 0) return;
+  if (!isLanguagePairSupported(languages, sourceCode, targetCode)) {
+    const srcLabel = getLangNameTr(sourceCode);
+    const tgtLabel = getLangNameTr(targetCode);
+    throw new LibreTranslateError(
+      400,
+      "UNSUPPORTED_PAIR",
+      `${srcLabel} \u2192 ${tgtLabel} dil \xE7ifti bu LibreTranslate sunucusunda desteklenmiyor.`
+    );
+  }
+}
+async function postLibreTranslate(payload, cfg, retries = 1) {
+  const body = cfg.apiKey ? { ...payload, api_key: cfg.apiKey } : payload;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LIBRE_TRANSLATE_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${cfg.baseUrl}/translate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          Accept: "application/json; charset=utf-8"
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      const rawText = await response.text();
+      if (!response.ok) {
+        let errMsg = "";
+        try {
+          const errJson = JSON.parse(rawText);
+          errMsg = String(errJson.error || errJson.message || "");
+        } catch {
+          errMsg = rawText.slice(0, 240);
+        }
+        if ((response.status === 429 || response.status >= 500) && attempt < retries) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+        throw mapHttpError(response.status, errMsg, cfg);
+      }
+      if (!rawText.trim()) {
+        throw new LibreTranslateError(
+          502,
+          "INVALID_RESPONSE",
+          "LibreTranslate bo\u015F yan\u0131t d\xF6nd\xFCrd\xFC."
+        );
+      }
+      let data;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new LibreTranslateError(
+          502,
+          "INVALID_RESPONSE",
+          "LibreTranslate ge\xE7ersiz JSON yan\u0131t\u0131 d\xF6nd\xFCrd\xFC."
+        );
+      }
+      if (!data || typeof data !== "object" || !("translatedText" in data)) {
+        throw new LibreTranslateError(
+          502,
+          "INVALID_RESPONSE",
+          "LibreTranslate yan\u0131t\u0131nda \xE7eviri metni bulunamad\u0131."
+        );
+      }
+      return data;
+    } catch (err) {
+      const mapped = classifyNetworkError(err, cfg);
+      lastErr = mapped;
+      if (mapped.code === "DOCKER_OFFLINE" || mapped.code === "UNSUPPORTED_PAIR" || mapped.code === "AUTH_REQUIRED" || mapped.code === "ENDPOINT_NOT_FOUND" || mapped.code === "INVALID_URL" || mapped.code === "TEXT_TOO_LONG" || mapped.code === "INVALID_RESPONSE") {
+        throw mapped;
+      }
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      throw mapped;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr instanceof LibreTranslateError ? lastErr : new LibreTranslateError(500, "TRANSLATION_FAILED", "\xC7eviri i\u015Flemi ba\u015Far\u0131s\u0131z oldu.");
+}
+function splitLongParagraph(paragraph, maxChars = LIBRE_PARAGRAPH_CHUNK_CHARS) {
+  const clean = paragraph.trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+  const sentences = clean.match(/[^.!?…]+[.!?…]+|[^.!?…]+/g) || [clean];
+  const chunks = [];
+  let current = "";
+  for (const part of sentences) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const candidate = current ? `${current} ${trimmed}` : trimmed;
+    if (candidate.length <= maxChars) {
+      current = candidate;
+      continue;
+    }
+    if (current) {
+      chunks.push(current);
+      current = "";
+    }
+    if (trimmed.length <= maxChars) {
+      current = trimmed;
+      continue;
+    }
+    for (const word of trimmed.split(/\s+/)) {
+      const wCand = current ? `${current} ${word}` : word;
+      if (wCand.length <= maxChars) current = wCand;
+      else {
+        if (current) chunks.push(current);
+        current = word;
+      }
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+async function translateTextWithLibre(rawText, sourceLang = "auto", targetLang = "tr", alternatives = 0, apiConfig) {
+  const text = String(rawText ?? "").replace(/\r\n/g, "\n").trim();
+  if (!text) {
+    throw new LibreTranslateError(400, "EMPTY_TEXT", "\xC7evrilecek metin bo\u015F olamaz.");
+  }
+  if (text.length > LIBRE_MAX_TEXT_LENGTH) {
+    throw new LibreTranslateError(
+      413,
+      "TEXT_TOO_LONG",
+      `Metin \xE7ok uzun (en fazla ${LIBRE_MAX_TEXT_LENGTH} karakter). L\xFCtfen metni b\xF6lerek \xE7evirin.`
+    );
+  }
+  const cfg = resolveLibreConfig(apiConfig);
+  const src = normalizeLibreCode(sourceLang);
+  const tgt = normalizeLibreCode(targetLang);
+  if (!tgt || tgt === "auto") {
+    throw new LibreTranslateError(400, "UNSUPPORTED_PAIR", "L\xFCtfen ge\xE7erli bir hedef dil se\xE7in.");
+  }
+  await ensureLanguagePairSupported(cfg, src, tgt, apiConfig);
+  if (src !== "auto" && src === tgt) {
+    return {
+      translatedText: text,
+      detectedLangCode: src,
+      alternatives: [],
+      engine: "libretranslate"
+    };
+  }
+  const cacheKey = `libre:${cfg.baseUrl}|${src}|${tgt}|${alternatives}|${text}`;
+  const cached = cacheGet(cacheKey);
+  if (cached) {
+    return {
+      translatedText: cached.translatedText,
+      detectedLangCode: cached.detectedLangCode,
+      alternatives: cached.alternatives,
+      engine: "libretranslate"
+    };
+  }
+  const lines = text.split("\n");
+  const isSingleBlock = lines.length === 1 && text.length <= LIBRE_PARAGRAPH_CHUNK_CHARS;
+  let detectedLangCode = src === "auto" ? "auto" : src;
+  let translatedText = "";
+  let altList = [];
+  if (isSingleBlock) {
+    const payload = {
+      q: normalizeUpperForLibre(text, src),
+      source: src,
+      target: tgt,
+      format: "text"
+    };
+    if (alternatives > 0) payload.alternatives = alternatives;
+    const data = await postLibreTranslate(payload, cfg, 1);
+    const detectedObj = data.detectedLanguage;
+    detectedLangCode = String(detectedObj?.language || detectedLangCode);
+    translatedText = polishPreservingParagraphs(String(data.translatedText ?? ""), tgt);
+    altList = Array.isArray(data.alternatives) ? data.alternatives.map((a) => polishPreservingParagraphs(String(a ?? ""), tgt)).filter(Boolean) : [];
+  } else {
+    const outLines = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        outLines.push("");
+        continue;
+      }
+      const chunks = splitLongParagraph(trimmed, LIBRE_PARAGRAPH_CHUNK_CHARS);
+      const translatedChunks = [];
+      for (const chunk of chunks) {
+        const data = await postLibreTranslate(
+          {
+            q: normalizeUpperForLibre(chunk, detectedLangCode === "auto" ? src : detectedLangCode),
+            source: src,
+            target: tgt,
+            format: "text"
+          },
+          cfg,
+          1
+        );
+        const detectedObj = data.detectedLanguage;
+        if (detectedLangCode === "auto" && detectedObj?.language) {
+          detectedLangCode = String(detectedObj.language);
+        }
+        translatedChunks.push(polishPreservingParagraphs(String(data.translatedText ?? ""), tgt));
+      }
+      outLines.push(translatedChunks.join(" "));
+    }
+    translatedText = outLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  const result = {
+    translatedText,
+    detectedLangCode,
+    alternatives: altList,
+    engine: "libretranslate"
+  };
+  cacheSet(cacheKey, result);
+  return result;
+}
+async function translateBatchWithLibre(items, targetLang = "tr", sourceLang = "auto", apiConfig) {
+  const cfg = resolveLibreConfig(apiConfig);
+  const src = normalizeLibreCode(sourceLang);
+  const tgt = normalizeLibreCode(targetLang);
+  const results = new Array(items.length).fill("");
+  const uniqueMap = /* @__PURE__ */ new Map();
+  let detectedLangCode = src === "auto" ? "auto" : src;
+  items.forEach((raw, idx) => {
+    const clean = String(raw || "").trim();
+    if (!clean) {
+      results[idx] = "";
+      return;
+    }
+    const cached = cacheGet(`libre:${cfg.baseUrl}|${src}|${tgt}|0|${clean}`);
+    if (cached) {
+      results[idx] = cached.translatedText;
+      if (detectedLangCode === "auto" && cached.detectedLangCode && cached.detectedLangCode !== "auto") {
+        detectedLangCode = cached.detectedLangCode;
+      }
+      return;
+    }
+    const idxs = uniqueMap.get(clean);
+    if (idxs) idxs.push(idx);
+    else uniqueMap.set(clean, [idx]);
+  });
+  const uniqueTexts = Array.from(uniqueMap.keys());
+  if (uniqueTexts.length === 0) {
+    return { translations: results, detectedLangCode, engine: "libretranslate" };
+  }
+  await ensureLanguagePairSupported(cfg, src, tgt, apiConfig);
+  if (src !== "auto" && src === tgt) {
+    uniqueTexts.forEach((orig) => {
+      for (const targetIdx of uniqueMap.get(orig) || []) {
+        results[targetIdx] = orig;
+      }
+    });
+    return { translations: results, detectedLangCode: src, engine: "libretranslate" };
+  }
+  try {
+    const data = await postLibreTranslate(
+      {
+        q: uniqueTexts.map((t) => normalizeUpperForLibre(t, src)),
+        source: src,
+        target: tgt,
+        format: "text"
+      },
+      cfg,
+      1
+    );
+    const outArr = Array.isArray(data.translatedText) ? data.translatedText : null;
+    if (!outArr || outArr.length !== uniqueTexts.length) {
+      throw new LibreTranslateError(502, "INVALID_RESPONSE", "Toplu \xE7eviri yan\u0131t\u0131 e\u015Fle\u015Fmedi.");
+    }
+    const detectedObj = data.detectedLanguage;
+    if (Array.isArray(detectedObj) && detectedObj[0]?.language) {
+      detectedLangCode = String(detectedObj[0].language);
+    } else if (detectedObj && !Array.isArray(detectedObj) && detectedObj.language) {
+      detectedLangCode = String(detectedObj.language);
+    }
+    uniqueTexts.forEach((orig, uIdx) => {
+      const tr = polishPreservingParagraphs(String(outArr[uIdx] ?? orig), tgt);
+      cacheSet(`libre:${cfg.baseUrl}|${src}|${tgt}|0|${orig}`, {
+        translatedText: tr,
+        detectedLangCode,
+        alternatives: [],
+        engine: "libretranslate"
+      });
+      for (const targetIdx of uniqueMap.get(orig) || []) {
+        results[targetIdx] = tr;
+      }
+    });
+    return { translations: results, detectedLangCode, engine: "libretranslate" };
+  } catch (batchErr) {
+    if (batchErr instanceof LibreTranslateError && (batchErr.code === "DOCKER_OFFLINE" || batchErr.code === "UNREACHABLE" || batchErr.code === "TIMEOUT" || batchErr.code === "UNSUPPORTED_PAIR" || batchErr.code === "AUTH_REQUIRED" || batchErr.code === "ENDPOINT_NOT_FOUND" || batchErr.code === "INVALID_URL")) {
+      throw batchErr;
+    }
+    for (const orig of uniqueTexts) {
+      const single = await translateTextWithLibre(orig, src, tgt, 0, apiConfig);
+      if (detectedLangCode === "auto" && single.detectedLangCode && single.detectedLangCode !== "auto") {
+        detectedLangCode = single.detectedLangCode;
+      }
+      for (const targetIdx of uniqueMap.get(orig) || []) {
+        results[targetIdx] = single.translatedText || orig;
+      }
+    }
+    return { translations: results, detectedLangCode, engine: "libretranslate" };
+  }
+}
+
 // server.ts
 import_dotenv.default.config();
 var PORT = Number(process.env.PORT) || 3e3;
@@ -600,8 +1234,8 @@ var ROOT_DIR = process.env.LINGUA_ROOT_DIR ? import_path.default.resolve(process
 var EXT_DIR = import_path.default.resolve(ROOT_DIR, "extension");
 var EXPORTS_DIR = process.env.LINGUA_EXPORTS_DIR ? import_path.default.resolve(process.env.LINGUA_EXPORTS_DIR) : import_path.default.resolve(ROOT_DIR, "exports");
 var GEMINI_FALLBACK_MODEL2 = "gemini-helium";
-var DEFAULT_LIBRE_URL = "https://libretranslate.com";
-var LIBRE_TIMEOUT_MS = 2e4;
+var LIBRE_TIMEOUT_MS = LIBRE_TRANSLATE_TIMEOUT_MS;
+var ALLOW_CLOUD_FALLBACK_DEFAULT = String(process.env.ALLOW_CLOUD_FALLBACK || "false").toLowerCase() === "true";
 var geminiClients = parseKeyList(process.env.GEMINI_API_KEY).map((apiKey) => ({
   keyId: `gemini:${apiKey.slice(0, 6)}_${apiKey.slice(-4)}`,
   apiKey,
@@ -653,20 +1287,8 @@ function normalizeLibreLang(code) {
   return normalizeLangCode(code);
 }
 function getLibreConfig(apiConfig) {
-  const rawUrl = String(apiConfig?.libreUrl || process.env.LIBRETRANSLATE_URL || DEFAULT_LIBRE_URL).trim();
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error("LIBRETRANSLATE_URL ge\xE7erli bir http/https adresi de\u011Fil.");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("LIBRETRANSLATE_URL yaln\u0131zca http veya https protokol\xFCn\xFC destekler.");
-  }
-  const cleanPath = parsed.pathname.replace(/\/+$/, "");
-  const baseUrl = `${parsed.origin}${cleanPath}`;
-  const apiKey = String(apiConfig?.libreKey || process.env.LIBRETRANSLATE_API_KEY || "").trim();
-  return { baseUrl, apiKey };
+  const cfg = resolveLibreConfig(apiConfig);
+  return { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey };
 }
 var LibreApiError = class extends Error {
   constructor(status, message) {
@@ -675,178 +1297,10 @@ var LibreApiError = class extends Error {
   }
 };
 function sanitizeString(value, maxLen) {
-  return String(value ?? "").trim().slice(0, maxLen);
-}
-function mapLibreError(status, rawMessage) {
-  if (/api key|portal\.libretranslate/i.test(rawMessage) || status === 403) {
-    return new LibreApiError(
-      403,
-      "LibreTranslate API anahtar\u0131 gerekiyor. Ayarlar > Secrets panelinden LIBRETRANSLATE_API_KEY ekleyin veya anahtars\u0131z \xE7al\u0131\u015Fan yerel sunucunuzu LIBRETRANSLATE_URL (\xF6r. http://127.0.0.1:5000) olarak tan\u0131mlay\u0131n."
-    );
-  }
-  if (status === 429) {
-    return new LibreApiError(429, "LibreTranslate h\u0131z s\u0131n\u0131r\u0131 a\u015F\u0131ld\u0131 (429). Birka\xE7 saniye sonra tekrar deneyin.");
-  }
-  if (status === 404) {
-    return new LibreApiError(404, "LibreTranslate u\xE7 noktas\u0131 bulunamad\u0131 (404). LIBRETRANSLATE_URL adresini kontrol edin.");
-  }
-  if (status >= 500) {
-    return new LibreApiError(502, `LibreTranslate sunucusunda ge\xE7ici bir hata olu\u015Ftu (${status}).`);
-  }
-  return new LibreApiError(status || 500, rawMessage ? `LibreTranslate Hatas\u0131: ${rawMessage}` : `\xC7eviri iste\u011Fi ba\u015Far\u0131s\u0131z oldu (${status}).`);
-}
-async function libreFetchJson(endpoint, payload, retries = 2, apiConfig) {
-  const { baseUrl, apiKey } = getLibreConfig(apiConfig);
-  const url = `${baseUrl}${endpoint}`;
-  const body = apiKey ? { ...payload, api_key: apiKey } : payload;
-  let lastErr = null;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), LIBRE_TIMEOUT_MS);
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(body),
-        signal: controller.signal
-      });
-      clearTimeout(timer);
-      let data = {};
-      const text = await response.text();
-      if (text) {
-        try {
-          data = JSON.parse(text);
-        } catch {
-          data = { error: text.slice(0, 240) };
-        }
-      }
-      if (response.ok) return data;
-      const serverMsg = String(data.error || data.message || "");
-      if ((response.status === 429 || response.status >= 500) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-        continue;
-      }
-      throw mapLibreError(response.status, serverMsg);
-    } catch (err) {
-      clearTimeout(timer);
-      if (err instanceof LibreApiError) throw err;
-      const isAbort = err instanceof Error && err.name === "AbortError";
-      if (attempt < retries) {
-        lastErr = err;
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-        continue;
-      }
-      if (isAbort) {
-        throw new LibreApiError(504, "LibreTranslate iste\u011Fi zaman a\u015F\u0131m\u0131na u\u011Frad\u0131.");
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new LibreApiError(502, `LibreTranslate sunucusuna ba\u011Flan\u0131lamad\u0131. LIBRETRANSLATE_URL ayar\u0131n\u0131 kontrol edin. (${msg})`);
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new LibreApiError(500, "LibreTranslate iste\u011Fi ba\u015Far\u0131s\u0131z.");
-}
-async function libreTranslateOne(text, sourceLang = "auto", targetLang = "tr", alternatives = 0, apiConfig) {
-  const cleanText = String(text || "").trim();
-  const src = normalizeLibreLang(sourceLang);
-  const tgt = normalizeLibreLang(targetLang);
-  if (!cleanText) return { translatedText: "", detectedLangCode: src, alternatives: [] };
-  const cacheKey = `${src}|${tgt}|${alternatives}|${cleanText}`;
-  const cached = cacheGet(cacheKey);
-  if (cached) return cached;
-  const payload = {
-    q: normalizeAllCapsForTranslation(cleanText),
-    source: src,
-    target: tgt,
-    format: "text"
-  };
-  if (alternatives > 0) payload.alternatives = alternatives;
-  const data = await libreFetchJson("/translate", payload, 2, apiConfig);
-  const detectedObj = data.detectedLanguage;
-  const detectedLangCode = String(detectedObj?.language || (src === "auto" ? "auto" : src));
-  const translatedText = polishTranslatedText(String(data.translatedText || ""), tgt);
-  const alts = Array.isArray(data.alternatives) ? data.alternatives.map((a) => polishTranslatedText(String(a || "").trim(), tgt)).filter(Boolean) : [];
-  const result = { translatedText, detectedLangCode, alternatives: alts };
-  cacheSet(cacheKey, result);
-  return result;
+  return String(value ?? "").replace(/\r\n/g, "\n").trim().slice(0, maxLen);
 }
 async function libreTranslateBatch(items, targetLang = "tr", sourceLang = "auto", apiConfig) {
-  const src = normalizeLibreLang(sourceLang);
-  const tgt = normalizeLibreLang(targetLang);
-  const results = new Array(items.length).fill("");
-  const uniqueMap = /* @__PURE__ */ new Map();
-  let detectedLangCode = src === "auto" ? "auto" : src;
-  items.forEach((raw, idx) => {
-    const clean = String(raw || "").trim();
-    if (!clean) {
-      results[idx] = "";
-      return;
-    }
-    const cached = cacheGet(`${src}|${tgt}|0|${clean}`);
-    if (cached) {
-      results[idx] = cached.translatedText;
-      if (detectedLangCode === "auto" && cached.detectedLangCode && cached.detectedLangCode !== "auto") {
-        detectedLangCode = cached.detectedLangCode;
-      }
-      return;
-    }
-    const idxs = uniqueMap.get(clean);
-    if (idxs) idxs.push(idx);
-    else uniqueMap.set(clean, [idx]);
-  });
-  const uniqueTexts = Array.from(uniqueMap.keys());
-  if (uniqueTexts.length === 0) return { translations: results, detectedLangCode };
-  try {
-    const data = await libreFetchJson(
-      "/translate",
-      {
-        q: uniqueTexts.map(normalizeAllCapsForTranslation),
-        source: src,
-        target: tgt,
-        format: "text"
-      },
-      2,
-      apiConfig
-    );
-    const outArr = Array.isArray(data.translatedText) ? data.translatedText : null;
-    if (!outArr || outArr.length !== uniqueTexts.length) {
-      throw new Error("Batch yan\u0131t dizisi e\u015Fle\u015Fmedi");
-    }
-    const detectedObj = data.detectedLanguage;
-    if (Array.isArray(detectedObj) && detectedObj[0]?.language) {
-      detectedLangCode = String(detectedObj[0].language);
-    } else if (detectedObj && !Array.isArray(detectedObj) && detectedObj.language) {
-      detectedLangCode = String(detectedObj.language);
-    }
-    uniqueTexts.forEach((orig, uIdx) => {
-      const tr = polishTranslatedText(String(outArr[uIdx] ?? orig), tgt);
-      cacheSet(`${src}|${tgt}|0|${orig}`, { translatedText: tr, detectedLangCode, alternatives: [] });
-      for (const targetIdx of uniqueMap.get(orig) || []) {
-        results[targetIdx] = tr;
-      }
-    });
-    return { translations: results, detectedLangCode };
-  } catch (batchErr) {
-    if (batchErr instanceof LibreApiError && (batchErr.status === 403 || batchErr.status === 404)) {
-      throw batchErr;
-    }
-    const concurrency = 4;
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < uniqueTexts.length) {
-        const current = cursor++;
-        const orig = uniqueTexts[current];
-        const single = await libreTranslateOne(orig, src, tgt, 0, apiConfig);
-        if (detectedLangCode === "auto" && single.detectedLangCode && single.detectedLangCode !== "auto") {
-          detectedLangCode = single.detectedLangCode;
-        }
-        for (const targetIdx of uniqueMap.get(orig) || []) {
-          results[targetIdx] = single.translatedText || orig;
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(concurrency, uniqueTexts.length) }, () => worker()));
-    return { translations: results, detectedLangCode };
-  }
+  return translateBatchWithLibre(items, targetLang, sourceLang, apiConfig);
 }
 function getDeepLKeys(apiConfig) {
   const custom = parseKeyList(apiConfig?.deeplKeys);
@@ -864,6 +1318,7 @@ function getMyMemoryEntries(apiConfig) {
   return parseKeyList([...custom, ...env]);
 }
 var DEFAULT_ENGINE_ORDER = [
+  "libretranslate",
   "deepl",
   "openai",
   "gemini",
@@ -871,12 +1326,29 @@ var DEFAULT_ENGINE_ORDER = [
   "google_cloud",
   "google_free",
   "lingva",
-  "mymemory",
-  "libretranslate"
+  "mymemory"
 ];
+function isCloudFallbackAllowed(apiConfig) {
+  if (typeof apiConfig?.allowCloudFallback === "boolean") return apiConfig.allowCloudFallback;
+  const preferred = String(apiConfig?.preferredEngine || "").trim();
+  if (preferred && preferred !== "auto" && preferred !== "libretranslate") return true;
+  return ALLOW_CLOUD_FALLBACK_DEFAULT;
+}
 async function routedTranslateBatch(items, targetLang = "tr", sourceLang = "auto", style = "dogal", apiConfig) {
   const src = normalizeLibreLang(sourceLang);
   const tgt = normalizeLibreLang(targetLang);
+  const allowCloud = isCloudFallbackAllowed(apiConfig);
+  const preferred = String(apiConfig?.preferredEngine || "libretranslate").trim();
+  if (!allowCloud || preferred === "libretranslate") {
+    if (!allowCloud) {
+      const localRes = await libreTranslateBatch(items, tgt, src, apiConfig);
+      return {
+        translations: localRes.translations,
+        detectedLangCode: localRes.detectedLangCode,
+        engine: "libretranslate"
+      };
+    }
+  }
   const results = new Array(items.length).fill("");
   const uniqueMap = /* @__PURE__ */ new Map();
   let detectedLangCode = src === "auto" ? "auto" : src;
@@ -916,9 +1388,11 @@ async function routedTranslateBatch(items, targetLang = "tr", sourceLang = "auto
   for (const p of DEFAULT_ENGINE_ORDER) {
     if (!order.includes(p)) order.push(p);
   }
-  const preferred = String(apiConfig?.preferredEngine || "").trim();
   if (preferred && preferred !== "auto" && DEFAULT_ENGINE_ORDER.includes(preferred)) {
     order = [preferred, ...order.filter((p) => p !== preferred)];
+  }
+  if (!allowCloud) {
+    order = ["libretranslate"];
   }
   const errors = [];
   for (const provider of order) {
@@ -1152,9 +1626,24 @@ async function mymemoryTranslateBatch(items, targetLang, sourceLang, credential)
   return { translations, detectedLangCode: detected };
 }
 async function routedTranslateOne(text, sourceLang = "auto", targetLang = "tr", style = "dogal", detailed = false, apiConfig) {
+  const allowCloud = isCloudFallbackAllowed(apiConfig);
+  const preferred = String(apiConfig?.preferredEngine || "libretranslate").trim();
+  if (!allowCloud || preferred === "libretranslate") {
+    try {
+      const local = await translateTextWithLibre(text, sourceLang, targetLang, detailed ? 3 : 0, apiConfig);
+      return {
+        translatedText: local.translatedText,
+        detectedLangCode: local.detectedLangCode,
+        alternatives: local.alternatives,
+        engine: "libretranslate"
+      };
+    } catch (err) {
+      if (!allowCloud) throw err;
+    }
+  }
   const routed = await routedTranslateBatch([text], targetLang, sourceLang, style, apiConfig);
   let alternatives = [];
-  if (detailed) {
+  if (detailed && allowCloud) {
     try {
       const g = await googleFreeTranslateOne(text, targetLang, sourceLang);
       alternatives = g.alternatives;
@@ -1344,6 +1833,9 @@ function clusterOcrLines(lines, imgW, imgH) {
   });
 }
 function getRouteError(err) {
+  if (err instanceof LibreTranslateError) {
+    return { status: err.status, message: err.message, code: err.code };
+  }
   if (err instanceof LibreApiError) {
     return { status: err.status, message: err.message };
   }
@@ -1369,11 +1861,12 @@ function extractRuntimeConfig(req) {
 }
 var app = (0, import_express.default)();
 app.use(import_express.default.json({ limit: "32mb" }));
-app.get("/api/health", (_req, res) => {
+app.get("/api/health", (req, res) => {
+  const runtimeCfg = extractRuntimeConfig(req);
   let libreUrl = DEFAULT_LIBRE_URL;
   let libreKeyConfigured = false;
   try {
-    const cfg = getLibreConfig();
+    const cfg = getLibreConfig(runtimeCfg);
     libreUrl = cfg.baseUrl;
     libreKeyConfigured = Boolean(cfg.apiKey);
   } catch {
@@ -1386,7 +1879,11 @@ app.get("/api/health", (_req, res) => {
   const googleCloudConfigured = Boolean(String(process.env.GOOGLE_TRANSLATE_API_KEY || "").trim());
   res.json({
     ok: true,
-    engine: "multi-fallback",
+    engine: "libretranslate",
+    primaryEngine: "libretranslate",
+    defaultLibreUrl: DEFAULT_LIBRE_URL,
+    allowCloudFallbackDefault: ALLOW_CLOUD_FALLBACK_DEFAULT,
+    maxTextLength: LIBRE_MAX_TEXT_LENGTH,
     chain: DEFAULT_ENGINE_ORDER,
     deeplKeyCount: deeplKeys.length,
     mymemoryKeyCount: mymemoryKeys.length,
@@ -1402,22 +1899,52 @@ app.get("/api/health", (_req, res) => {
     geminiFallbackConfigured: gKeys.length > 0
   });
 });
+app.get("/api/libre/status", async (req, res) => {
+  const runtimeCfg = extractRuntimeConfig(req);
+  const report = await checkLibreStatus(runtimeCfg);
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.json(report);
+});
+app.get("/api/libre/languages", async (req, res) => {
+  try {
+    const runtimeCfg = extractRuntimeConfig(req);
+    const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const data = await fetchLibreLanguages(runtimeCfg, { forceRefresh });
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.json({
+      ok: true,
+      baseUrl: data.baseUrl,
+      languages: data.languages,
+      count: data.languages.length
+    });
+  } catch (err) {
+    const info = getRouteError(err);
+    res.status(info.status).json({ ok: false, error: info.message, code: info.code });
+  }
+});
 app.post("/api/gemini/translate", async (req, res) => {
   try {
-    const text = sanitizeString(req.body?.text, 12e3);
+    const rawText = String(req.body?.text ?? "").replace(/\r\n/g, "\n").trim();
     const sourceLang = sanitizeString(req.body?.sourceLang || "auto", 16);
     const targetLang = sanitizeString(req.body?.targetLang || "tr", 16);
     const style = sanitizeString(req.body?.style || "dogal", 20);
     const detailed = req.body?.detailed !== false;
     const apiConfig = extractRuntimeConfig(req);
-    if (!text) {
-      res.status(400).json({ error: "\xC7evrilecek metin bo\u015F olamaz." });
+    if (!rawText) {
+      res.status(400).json({ error: "\xC7evrilecek metin bo\u015F olamaz.", code: "EMPTY_TEXT" });
       return;
     }
-    const result = await routedTranslateOne(text, sourceLang, targetLang, style, detailed, apiConfig);
+    if (rawText.length > LIBRE_MAX_TEXT_LENGTH) {
+      res.status(413).json({
+        error: `Metin \xE7ok uzun (en fazla ${LIBRE_MAX_TEXT_LENGTH} karakter). L\xFCtfen metni b\xF6lerek \xE7evirin.`,
+        code: "TEXT_TOO_LONG"
+      });
+      return;
+    }
+    const result = await routedTranslateOne(rawText, sourceLang, targetLang, style, detailed, apiConfig);
     let sentences = [];
     if (detailed) {
-      const parts = splitSentences(text);
+      const parts = splitSentences(rawText);
       if (parts.length > 1) {
         try {
           const batch = await routedTranslateBatch(parts, targetLang, result.detectedLangCode || sourceLang, style, apiConfig);
@@ -1426,14 +1953,15 @@ app.post("/api/gemini/translate", async (req, res) => {
             translated: batch.translations[i] || orig
           }));
         } catch {
-          sentences = [{ original: text, translated: result.translatedText }];
+          sentences = [{ original: rawText, translated: result.translatedText }];
         }
       } else {
-        sentences = [{ original: text, translated: result.translatedText }];
+        sentences = [{ original: rawText, translated: result.translatedText }];
       }
     }
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.json({
-      sourceText: text,
+      sourceText: rawText,
       sourceLang: result.detectedLangCode || sourceLang,
       detectedLangName: getLangNameTr(result.detectedLangCode || sourceLang),
       targetLang,
@@ -1449,7 +1977,7 @@ app.post("/api/gemini/translate", async (req, res) => {
     });
   } catch (err) {
     const info = getRouteError(err);
-    res.status(info.status).json({ error: info.message });
+    res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
 app.post("/api/gemini/tool", async (req, res) => {
@@ -1737,6 +2265,7 @@ app.get("/api/desktop/download", (_req, res) => {
     "vite.config.ts",
     "tsconfig.json",
     "server.ts",
+    "libre-translate.ts",
     "server-providers.ts",
     "metadata.json",
     ".env.example",

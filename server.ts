@@ -29,6 +29,17 @@ import {
   ProviderApiError,
   type RuntimeApiConfig,
 } from './server-providers.ts';
+import {
+  DEFAULT_LIBRE_URL,
+  LIBRE_MAX_TEXT_LENGTH,
+  LIBRE_TRANSLATE_TIMEOUT_MS,
+  LibreTranslateError,
+  checkLibreStatus,
+  fetchLibreLanguages,
+  resolveLibreConfig,
+  translateBatchWithLibre,
+  translateTextWithLibre,
+} from './libre-translate.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.env.LINGUA_ROOT_DIR ? path.resolve(process.env.LINGUA_ROOT_DIR) : process.cwd();
@@ -37,8 +48,8 @@ const EXPORTS_DIR = process.env.LINGUA_EXPORTS_DIR
   ? path.resolve(process.env.LINGUA_EXPORTS_DIR)
   : path.resolve(ROOT_DIR, 'exports');
 const GEMINI_FALLBACK_MODEL = 'gemini-helium';
-const DEFAULT_LIBRE_URL = 'https://libretranslate.com';
-const LIBRE_TIMEOUT_MS = 20000;
+const LIBRE_TIMEOUT_MS = LIBRE_TRANSLATE_TIMEOUT_MS;
+const ALLOW_CLOUD_FALLBACK_DEFAULT = String(process.env.ALLOW_CLOUD_FALLBACK || 'false').toLowerCase() === 'true';
 
 const geminiClients = parseKeyList(process.env.GEMINI_API_KEY).map((apiKey) => ({
   keyId: `gemini:${apiKey.slice(0, 6)}_${apiKey.slice(-4)}`,
@@ -96,20 +107,8 @@ function normalizeLibreLang(code: string): string {
 }
 
 function getLibreConfig(apiConfig?: RuntimeApiConfig): { baseUrl: string; apiKey: string } {
-  const rawUrl = String(apiConfig?.libreUrl || process.env.LIBRETRANSLATE_URL || DEFAULT_LIBRE_URL).trim();
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('LIBRETRANSLATE_URL geçerli bir http/https adresi değil.');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('LIBRETRANSLATE_URL yalnızca http veya https protokolünü destekler.');
-  }
-  const cleanPath = parsed.pathname.replace(/\/+$/, '');
-  const baseUrl = `${parsed.origin}${cleanPath}`;
-  const apiKey = String(apiConfig?.libreKey || process.env.LIBRETRANSLATE_API_KEY || '').trim();
-  return { baseUrl, apiKey };
+  const cfg = resolveLibreConfig(apiConfig);
+  return { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey };
 }
 
 class LibreApiError extends Error {
@@ -121,86 +120,7 @@ class LibreApiError extends Error {
 }
 
 function sanitizeString(value: unknown, maxLen: number): string {
-  return String(value ?? '').trim().slice(0, maxLen);
-}
-
-function mapLibreError(status: number, rawMessage: string): LibreApiError {
-  if (/api key|portal\.libretranslate/i.test(rawMessage) || status === 403) {
-    return new LibreApiError(
-      403,
-      'LibreTranslate API anahtarı gerekiyor. Ayarlar > Secrets panelinden LIBRETRANSLATE_API_KEY ekleyin veya anahtarsız çalışan yerel sunucunuzu LIBRETRANSLATE_URL (ör. http://127.0.0.1:5000) olarak tanımlayın.'
-    );
-  }
-  if (status === 429) {
-    return new LibreApiError(429, 'LibreTranslate hız sınırı aşıldı (429). Birkaç saniye sonra tekrar deneyin.');
-  }
-  if (status === 404) {
-    return new LibreApiError(404, 'LibreTranslate uç noktası bulunamadı (404). LIBRETRANSLATE_URL adresini kontrol edin.');
-  }
-  if (status >= 500) {
-    return new LibreApiError(502, `LibreTranslate sunucusunda geçici bir hata oluştu (${status}).`);
-  }
-  return new LibreApiError(status || 500, rawMessage ? `LibreTranslate Hatası: ${rawMessage}` : `Çeviri isteği başarısız oldu (${status}).`);
-}
-
-async function libreFetchJson(
-  endpoint: string,
-  payload: Record<string, unknown>,
-  retries = 2,
-  apiConfig?: RuntimeApiConfig
-): Promise<Record<string, unknown>> {
-  const { baseUrl, apiKey } = getLibreConfig(apiConfig);
-  const url = `${baseUrl}${endpoint}`;
-  const body = apiKey ? { ...payload, api_key: apiKey } : payload;
-
-  let lastErr: unknown = null;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), LIBRE_TIMEOUT_MS);
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-
-      let data: Record<string, unknown> = {};
-      const text = await response.text();
-      if (text) {
-        try {
-          data = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          data = { error: text.slice(0, 240) };
-        }
-      }
-
-      if (response.ok) return data;
-
-      const serverMsg = String(data.error || data.message || '');
-      if ((response.status === 429 || response.status >= 500) && attempt < retries) {
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-        continue;
-      }
-      throw mapLibreError(response.status, serverMsg);
-    } catch (err) {
-      clearTimeout(timer);
-      if (err instanceof LibreApiError) throw err;
-      const isAbort = err instanceof Error && err.name === 'AbortError';
-      if (attempt < retries) {
-        lastErr = err;
-        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-        continue;
-      }
-      if (isAbort) {
-        throw new LibreApiError(504, 'LibreTranslate isteği zaman aşımına uğradı.');
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new LibreApiError(502, `LibreTranslate sunucusuna bağlanılamadı. LIBRETRANSLATE_URL ayarını kontrol edin. (${msg})`);
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new LibreApiError(500, 'LibreTranslate isteği başarısız.');
+  return String(value ?? '').replace(/\r\n/g, '\n').trim().slice(0, maxLen);
 }
 
 async function libreTranslateOne(
@@ -210,36 +130,7 @@ async function libreTranslateOne(
   alternatives = 0,
   apiConfig?: RuntimeApiConfig
 ): Promise<{ translatedText: string; detectedLangCode: string; alternatives: string[] }> {
-  const cleanText = String(text || '').trim();
-  const src = normalizeLibreLang(sourceLang);
-  const tgt = normalizeLibreLang(targetLang);
-  if (!cleanText) return { translatedText: '', detectedLangCode: src, alternatives: [] };
-
-  const cacheKey = `${src}|${tgt}|${alternatives}|${cleanText}`;
-  const cached = cacheGet(cacheKey);
-  if (cached) return cached;
-
-  const payload: Record<string, unknown> = {
-    q: normalizeAllCapsForTranslation(cleanText),
-    source: src,
-    target: tgt,
-    format: 'text',
-  };
-  if (alternatives > 0) payload.alternatives = alternatives;
-
-  const data = await libreFetchJson('/translate', payload, 2, apiConfig);
-  const detectedObj = data.detectedLanguage as { language?: string } | undefined;
-  const detectedLangCode = String(detectedObj?.language || (src === 'auto' ? 'auto' : src));
-  const translatedText = polishTranslatedText(String(data.translatedText || ''), tgt);
-  const alts = Array.isArray(data.alternatives)
-    ? data.alternatives
-        .map((a) => polishTranslatedText(String(a || '').trim(), tgt))
-        .filter(Boolean)
-    : [];
-
-  const result = { translatedText, detectedLangCode, alternatives: alts };
-  cacheSet(cacheKey, result);
-  return result;
+  return translateTextWithLibre(text, sourceLang, targetLang, alternatives, apiConfig);
 }
 
 async function libreTranslateBatch(
@@ -248,87 +139,7 @@ async function libreTranslateBatch(
   sourceLang = 'auto',
   apiConfig?: RuntimeApiConfig
 ): Promise<{ translations: string[]; detectedLangCode: string }> {
-  const src = normalizeLibreLang(sourceLang);
-  const tgt = normalizeLibreLang(targetLang);
-  const results = new Array<string>(items.length).fill('');
-  const uniqueMap = new Map<string, number[]>();
-  let detectedLangCode = src === 'auto' ? 'auto' : src;
-
-  items.forEach((raw, idx) => {
-    const clean = String(raw || '').trim();
-    if (!clean) {
-      results[idx] = '';
-      return;
-    }
-    const cached = cacheGet(`${src}|${tgt}|0|${clean}`);
-    if (cached) {
-      results[idx] = cached.translatedText;
-      if (detectedLangCode === 'auto' && cached.detectedLangCode && cached.detectedLangCode !== 'auto') {
-        detectedLangCode = cached.detectedLangCode;
-      }
-      return;
-    }
-    const idxs = uniqueMap.get(clean);
-    if (idxs) idxs.push(idx);
-    else uniqueMap.set(clean, [idx]);
-  });
-
-  const uniqueTexts = Array.from(uniqueMap.keys());
-  if (uniqueTexts.length === 0) return { translations: results, detectedLangCode };
-
-  try {
-    const data = await libreFetchJson(
-      '/translate',
-      {
-        q: uniqueTexts.map(normalizeAllCapsForTranslation),
-        source: src,
-        target: tgt,
-        format: 'text',
-      },
-      2,
-      apiConfig
-    );
-    const outArr = Array.isArray(data.translatedText) ? data.translatedText : null;
-    if (!outArr || outArr.length !== uniqueTexts.length) {
-      throw new Error('Batch yanıt dizisi eşleşmedi');
-    }
-    const detectedObj = data.detectedLanguage as { language?: string } | Array<{ language?: string }> | undefined;
-    if (Array.isArray(detectedObj) && detectedObj[0]?.language) {
-      detectedLangCode = String(detectedObj[0].language);
-    } else if (detectedObj && !Array.isArray(detectedObj) && detectedObj.language) {
-      detectedLangCode = String(detectedObj.language);
-    }
-
-    uniqueTexts.forEach((orig, uIdx) => {
-      const tr = polishTranslatedText(String(outArr[uIdx] ?? orig), tgt);
-      cacheSet(`${src}|${tgt}|0|${orig}`, { translatedText: tr, detectedLangCode, alternatives: [] });
-      for (const targetIdx of uniqueMap.get(orig) || []) {
-        results[targetIdx] = tr;
-      }
-    });
-    return { translations: results, detectedLangCode };
-  } catch (batchErr) {
-    if (batchErr instanceof LibreApiError && (batchErr.status === 403 || batchErr.status === 404)) {
-      throw batchErr;
-    }
-    const concurrency = 4;
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < uniqueTexts.length) {
-        const current = cursor++;
-        const orig = uniqueTexts[current];
-        const single = await libreTranslateOne(orig, src, tgt, 0, apiConfig);
-        if (detectedLangCode === 'auto' && single.detectedLangCode && single.detectedLangCode !== 'auto') {
-          detectedLangCode = single.detectedLangCode;
-        }
-        for (const targetIdx of uniqueMap.get(orig) || []) {
-          results[targetIdx] = single.translatedText || orig;
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(concurrency, uniqueTexts.length) }, () => worker()));
-    return { translations: results, detectedLangCode };
-  }
+  return translateBatchWithLibre(items, targetLang, sourceLang, apiConfig);
 }
 
 function getDeepLKeys(apiConfig?: RuntimeApiConfig): string[] {
@@ -350,6 +161,7 @@ function getMyMemoryEntries(apiConfig?: RuntimeApiConfig): string[] {
 }
 
 const DEFAULT_ENGINE_ORDER = [
+  'libretranslate',
   'deepl',
   'openai',
   'gemini',
@@ -358,8 +170,14 @@ const DEFAULT_ENGINE_ORDER = [
   'google_free',
   'lingva',
   'mymemory',
-  'libretranslate',
 ];
+
+function isCloudFallbackAllowed(apiConfig?: RuntimeApiConfig): boolean {
+  if (typeof apiConfig?.allowCloudFallback === 'boolean') return apiConfig.allowCloudFallback;
+  const preferred = String(apiConfig?.preferredEngine || '').trim();
+  if (preferred && preferred !== 'auto' && preferred !== 'libretranslate') return true;
+  return ALLOW_CLOUD_FALLBACK_DEFAULT;
+}
 
 async function routedTranslateBatch(
   items: string[],
@@ -370,6 +188,21 @@ async function routedTranslateBatch(
 ): Promise<{ translations: string[]; detectedLangCode: string; engine: string }> {
   const src = normalizeLibreLang(sourceLang);
   const tgt = normalizeLibreLang(targetLang);
+  const allowCloud = isCloudFallbackAllowed(apiConfig);
+  const preferred = String(apiConfig?.preferredEngine || 'libretranslate').trim();
+
+  // Varsayılan gizlilik öncelikli mod: yalnızca yerel LibreTranslate kullanılır.
+  if (!allowCloud || preferred === 'libretranslate') {
+    if (!allowCloud) {
+      const localRes = await libreTranslateBatch(items, tgt, src, apiConfig);
+      return {
+        translations: localRes.translations,
+        detectedLangCode: localRes.detectedLangCode,
+        engine: 'libretranslate',
+      };
+    }
+  }
+
   const results = new Array<string>(items.length).fill('');
   const uniqueMap = new Map<string, number[]>();
   let detectedLangCode = src === 'auto' ? 'auto' : src;
@@ -415,9 +248,11 @@ async function routedTranslateBatch(
   for (const p of DEFAULT_ENGINE_ORDER) {
     if (!order.includes(p)) order.push(p);
   }
-  const preferred = String(apiConfig?.preferredEngine || '').trim();
   if (preferred && preferred !== 'auto' && DEFAULT_ENGINE_ORDER.includes(preferred)) {
     order = [preferred, ...order.filter((p) => p !== preferred)];
+  }
+  if (!allowCloud) {
+    order = ['libretranslate'];
   }
 
   const errors: string[] = [];
@@ -688,9 +523,26 @@ async function routedTranslateOne(
   detailed = false,
   apiConfig?: RuntimeApiConfig
 ): Promise<{ translatedText: string; detectedLangCode: string; alternatives: string[]; engine: string }> {
+  const allowCloud = isCloudFallbackAllowed(apiConfig);
+  const preferred = String(apiConfig?.preferredEngine || 'libretranslate').trim();
+
+  if (!allowCloud || preferred === 'libretranslate') {
+    try {
+      const local = await translateTextWithLibre(text, sourceLang, targetLang, detailed ? 3 : 0, apiConfig);
+      return {
+        translatedText: local.translatedText,
+        detectedLangCode: local.detectedLangCode,
+        alternatives: local.alternatives,
+        engine: 'libretranslate',
+      };
+    } catch (err) {
+      if (!allowCloud) throw err;
+    }
+  }
+
   const routed = await routedTranslateBatch([text], targetLang, sourceLang, style, apiConfig);
   let alternatives: string[] = [];
-  if (detailed) {
+  if (detailed && allowCloud) {
     try {
       const g = await googleFreeTranslateOne(text, targetLang, sourceLang);
       alternatives = g.alternatives;
@@ -946,7 +798,10 @@ function clusterOcrLines(lines: RawOcrLine[], imgW: number, imgH: number): Clust
   });
 }
 
-function getRouteError(err: unknown): { status: number; message: string } {
+function getRouteError(err: unknown): { status: number; message: string; code?: string } {
+  if (err instanceof LibreTranslateError) {
+    return { status: err.status, message: err.message, code: err.code };
+  }
   if (err instanceof LibreApiError) {
     return { status: err.status, message: err.message };
   }
@@ -977,11 +832,12 @@ const app = express();
 app.use(express.json({ limit: '32mb' }));
 
 // Health check
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', (req, res) => {
+  const runtimeCfg = extractRuntimeConfig(req);
   let libreUrl = DEFAULT_LIBRE_URL;
   let libreKeyConfigured = false;
   try {
-    const cfg = getLibreConfig();
+    const cfg = getLibreConfig(runtimeCfg);
     libreUrl = cfg.baseUrl;
     libreKeyConfigured = Boolean(cfg.apiKey);
   } catch {
@@ -996,7 +852,11 @@ app.get('/api/health', (_req, res) => {
 
   res.json({
     ok: true,
-    engine: 'multi-fallback',
+    engine: 'libretranslate',
+    primaryEngine: 'libretranslate',
+    defaultLibreUrl: DEFAULT_LIBRE_URL,
+    allowCloudFallbackDefault: ALLOW_CLOUD_FALLBACK_DEFAULT,
+    maxTextLength: LIBRE_MAX_TEXT_LENGTH,
     chain: DEFAULT_ENGINE_ORDER,
     deeplKeyCount: deeplKeys.length,
     mymemoryKeyCount: mymemoryKeys.length,
@@ -1013,26 +873,60 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// 1. Metin Çevirisi (Çoklu API Zinciri + Cümle Karşılaştırması)
+// 0a. Yerel LibreTranslate Canlı Bağlantı Kontrolü
+app.get('/api/libre/status', async (req, res) => {
+  const runtimeCfg = extractRuntimeConfig(req);
+  const report = await checkLibreStatus(runtimeCfg);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.json(report);
+});
+
+// 0b. LibreTranslate Dinamik Dil Listesi (/languages)
+app.get('/api/libre/languages', async (req, res) => {
+  try {
+    const runtimeCfg = extractRuntimeConfig(req);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await fetchLibreLanguages(runtimeCfg, { forceRefresh });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.json({
+      ok: true,
+      baseUrl: data.baseUrl,
+      languages: data.languages,
+      count: data.languages.length,
+    });
+  } catch (err) {
+    const info = getRouteError(err);
+    res.status(info.status).json({ ok: false, error: info.message, code: info.code });
+  }
+});
+
+// 1. Metin Çevirisi (Varsayılan: Yerel LibreTranslate + Cümle Karşılaştırması)
 app.post('/api/gemini/translate', async (req, res) => {
   try {
-    const text = sanitizeString(req.body?.text, 12000);
+    const rawText = String(req.body?.text ?? '').replace(/\r\n/g, '\n').trim();
     const sourceLang = sanitizeString(req.body?.sourceLang || 'auto', 16);
     const targetLang = sanitizeString(req.body?.targetLang || 'tr', 16);
     const style = sanitizeString(req.body?.style || 'dogal', 20);
     const detailed = req.body?.detailed !== false;
     const apiConfig = extractRuntimeConfig(req);
 
-    if (!text) {
-      res.status(400).json({ error: 'Çevrilecek metin boş olamaz.' });
+    if (!rawText) {
+      res.status(400).json({ error: 'Çevrilecek metin boş olamaz.', code: 'EMPTY_TEXT' });
+      return;
+    }
+    if (rawText.length > LIBRE_MAX_TEXT_LENGTH) {
+      res.status(413).json({
+        error: `Metin çok uzun (en fazla ${LIBRE_MAX_TEXT_LENGTH} karakter). Lütfen metni bölerek çevirin.`,
+        code: 'TEXT_TOO_LONG',
+      });
       return;
     }
 
-    const result = await routedTranslateOne(text, sourceLang, targetLang, style, detailed, apiConfig);
+    const result = await routedTranslateOne(rawText, sourceLang, targetLang, style, detailed, apiConfig);
     let sentences: Array<{ original: string; translated: string }> = [];
 
     if (detailed) {
-      const parts = splitSentences(text);
+      const parts = splitSentences(rawText);
       if (parts.length > 1) {
         try {
           const batch = await routedTranslateBatch(parts, targetLang, result.detectedLangCode || sourceLang, style, apiConfig);
@@ -1041,15 +935,16 @@ app.post('/api/gemini/translate', async (req, res) => {
             translated: batch.translations[i] || orig,
           }));
         } catch {
-          sentences = [{ original: text, translated: result.translatedText }];
+          sentences = [{ original: rawText, translated: result.translatedText }];
         }
       } else {
-        sentences = [{ original: text, translated: result.translatedText }];
+        sentences = [{ original: rawText, translated: result.translatedText }];
       }
     }
 
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.json({
-      sourceText: text,
+      sourceText: rawText,
       sourceLang: result.detectedLangCode || sourceLang,
       detectedLangName: getLangNameTr(result.detectedLangCode || sourceLang),
       targetLang,
@@ -1065,7 +960,7 @@ app.post('/api/gemini/translate', async (req, res) => {
     });
   } catch (err) {
     const info = getRouteError(err);
-    res.status(info.status).json({ error: info.message });
+    res.status(info.status).json({ error: info.message, code: info.code });
   }
 });
 
@@ -1408,6 +1303,7 @@ app.get('/api/desktop/download', (_req, res) => {
     'vite.config.ts',
     'tsconfig.json',
     'server.ts',
+    'libre-translate.ts',
     'server-providers.ts',
     'metadata.json',
     '.env.example',
