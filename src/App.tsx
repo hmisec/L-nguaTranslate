@@ -200,19 +200,27 @@ export default function App() {
             <button
               type="button"
               onClick={handleInstallApp}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap cursor-pointer"
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:opacity-95 whitespace-nowrap cursor-pointer"
             >
               <AppWindow className="h-3.5 w-3.5" />
-              Windows'a Yükle
+              Uygulama Olarak Yükle
             </button>
           )}
           <a
-            href="/api/extension/download?target=firefox"
-            download="lingua-ai-firefox.zip"
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:opacity-95 whitespace-nowrap"
+            href="/api/desktop/download"
+            download="lingua-ai-windows-desktop.zip"
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
-            Firefox ZIP İndir
+            Windows Uygulaması (.ZIP)
+          </a>
+          <a
+            href="/api/extension/download?target=firefox"
+            download="lingua-ai-firefox.zip"
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-indigo-500 whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Tarayıcı Uzantısı (ZIP)
           </a>
           <button
             type="button"
@@ -313,13 +321,24 @@ export default function App() {
               <span className="hidden sm:inline">{libre.statusLabel}</span>
             </button>
 
+            {!isInstalled && (
+              <button
+                type="button"
+                onClick={handleInstallApp}
+                className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 whitespace-nowrap cursor-pointer"
+              >
+                <AppWindow className="h-3.5 w-3.5" />
+                Uygulamayı Kur
+              </button>
+            )}
+
             <a
-              href="/api/extension/download?target=firefox"
-              download="lingua-ai-firefox.zip"
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+              href="/api/desktop/download"
+              download="lingua-ai-windows-desktop.zip"
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-3.5 py-2 text-xs font-semibold text-white dark:text-slate-900 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
-              Uzantıyı İndir
+              Windows (.ZIP)
             </a>
           </div>
         </header>
@@ -420,6 +439,23 @@ export default function App() {
         <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-white shadow-lg">
           <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
           Çevrimdışı mod — önbellek kullanılıyor
+        </div>
+      )}
+
+      {libre.autoReconnectNotice && (
+        <div className="fixed bottom-4 left-4 z-50 max-w-sm rounded-lg border border-emerald-500/40 bg-emerald-600 px-4 py-3 text-xs font-medium text-white shadow-xl">
+          <div className="flex items-start gap-2.5">
+            <span className="h-2 w-2 rounded-full bg-white mt-1 shrink-0" />
+            <span>{libre.autoReconnectNotice}</span>
+            <button
+              type="button"
+              onClick={libre.dismissNotice}
+              aria-label="Kapat"
+              className="text-emerald-100 hover:text-white shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

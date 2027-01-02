@@ -12,6 +12,18 @@ declare global {
       platform: string;
       version: string;
       getPort?: () => Promise<number>;
+      getDefaultOutputDir?: () => Promise<string>;
+      chooseFolder?: (defaultPath?: string) => Promise<{ canceled: boolean; folderPath: string | null }>;
+      saveFiles?: (payload: {
+        folderPath: string;
+        files: Array<{
+          filename: string;
+          dataUrl?: string;
+          buffer?: Uint8Array;
+          textContent?: string;
+        }>;
+      }) => Promise<{ ok: boolean; savedCount?: number; folderPath?: string; error?: string }>;
+      openFolder?: (folderPath: string) => Promise<{ ok: boolean; error?: string }>;
     };
   }
 }

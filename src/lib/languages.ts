@@ -695,7 +695,7 @@ export function fileToDataUrl(file: File): Promise<string> {
 export async function renderTranslatedImageToBlob(
   originalDataUrl: string,
   blocks: ImageBlock[],
-  format: 'png' | 'jpeg' = 'png',
+  format: 'png' | 'jpeg' | 'webp' = 'png',
   quality = 0.94
 ): Promise<{ blob: Blob; dataUrl: string; width: number; height: number }> {
   const img = new Image();
@@ -707,7 +707,8 @@ export async function renderTranslatedImageToBlob(
 
   const canvas = document.createElement('canvas');
   drawTranslatedOverlay(img, blocks, canvas);
-  const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const mime =
+    format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
   const dataUrl = canvas.toDataURL(mime, quality);
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(

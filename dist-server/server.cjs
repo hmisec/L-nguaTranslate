@@ -2151,12 +2151,19 @@ app.post("/api/gemini/dictionary", async (req, res) => {
     res.status(info.status).json({ error: info.message });
   }
 });
+function sanitizeExportFilename(rawName, fallback) {
+  const base = import_path.default.basename(String(rawName || fallback));
+  const cleaned = base.replace(/[<>:"/\\|?*\u0000-\u001F]/g, "_").replace(/\.+$/g, "").trim();
+  if (!cleaned || cleaned === "." || cleaned === "..") return fallback;
+  return cleaned.slice(0, 180);
+}
 app.post("/api/batch/save-folder", (req, res) => {
   try {
-    const rawFolder = sanitizeString(req.body?.folderName || `toplu-ceviri-${Date.now()}`, 80).replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u011E\u011F\u0130\u0131\u015E\u015F\u00DC\u00FC\u00D6\u00F6\u00C7\u00E7]/g, "_");
+    const createSubfolder = req.body?.createSubfolder !== false;
+    const rawFolder = sanitizeString(req.body?.folderName || `toplu-ceviri-${Date.now()}`, 80).replace(/[<>:"/\\|?*\u0000-\u001F]/g, "_").replace(/\.+$/g, "").trim();
     const folderName = rawFolder || `toplu-ceviri-${Date.now()}`;
-    const targetDir = import_path.default.resolve(EXPORTS_DIR, folderName);
-    if (!targetDir.startsWith(EXPORTS_DIR + import_path.default.sep)) {
+    const targetDir = createSubfolder ? import_path.default.resolve(EXPORTS_DIR, folderName) : EXPORTS_DIR;
+    if (createSubfolder && !targetDir.startsWith(EXPORTS_DIR + import_path.default.sep)) {
       res.status(400).json({ error: "Ge\xE7ersiz klas\xF6r ad\u0131." });
       return;
     }
@@ -2167,15 +2174,17 @@ app.post("/api/batch/save-folder", (req, res) => {
     }
     import_fs.default.mkdirSync(targetDir, { recursive: true });
     let savedCount = 0;
-    for (const item of files.slice(0, 250)) {
-      const safeName = import_path.default.basename(String(item?.filename || `gorsel_${savedCount + 1}.png`)).replace(/[^a-zA-Z0-9._-]/g, "_");
+    for (const item of files.slice(0, 1e3)) {
+      const safeName = sanitizeExportFilename(item?.filename, `gorsel_${savedCount + 1}.png`);
+      const fullPath = import_path.default.resolve(targetDir, safeName);
+      if (!fullPath.startsWith(targetDir + import_path.default.sep)) continue;
       const dataUrl = String(item?.dataUrl || "");
       const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
       if (match) {
-        import_fs.default.writeFileSync(import_path.default.join(targetDir, safeName), Buffer.from(match[2], "base64"));
+        import_fs.default.writeFileSync(fullPath, Buffer.from(match[2], "base64"));
         savedCount++;
       } else if (typeof item?.textContent === "string") {
-        import_fs.default.writeFileSync(import_path.default.join(targetDir, safeName), item.textContent, "utf8");
+        import_fs.default.writeFileSync(fullPath, item.textContent, "utf8");
         savedCount++;
       }
     }
@@ -2183,7 +2192,7 @@ app.post("/api/batch/save-folder", (req, res) => {
       ok: true,
       savedCount,
       folderPath: targetDir,
-      folderName
+      folderName: createSubfolder ? folderName : import_path.default.basename(targetDir)
     });
   } catch (err) {
     const info = getRouteError(err);

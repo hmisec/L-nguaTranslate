@@ -328,7 +328,90 @@ function createWindow() {
   });
 }
 
+function sanitizeDesktopFilename(rawName, fallback) {
+  const base = path.basename(String(rawName || fallback || 'dosya.png'));
+  const cleaned = base
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+    .replace(/\.+$/g, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return fallback || 'dosya.png';
+  }
+  return cleaned.slice(0, 180);
+}
+
 ipcMain.handle('lingua:get-port', () => activePort);
+
+ipcMain.handle('lingua:get-default-output-dir', () => {
+  const defaultDir = path.join(app.getPath('documents'), 'LINGUA-AI-Ciktilar');
+  try {
+    fs.mkdirSync(defaultDir, { recursive: true });
+  } catch {
+    // ignore
+  }
+  return defaultDir;
+});
+
+ipcMain.handle('lingua:choose-folder', async (_event, defaultPath) => {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: 'Çıktı Klasörünü Seçin',
+    defaultPath: typeof defaultPath === 'string' && defaultPath ? defaultPath : app.getPath('documents'),
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: 'Bu Klasörü Kullan',
+  });
+  if (result.canceled || !Array.isArray(result.filePaths) || !result.filePaths[0]) {
+    return { canceled: true, folderPath: null };
+  }
+  return { canceled: false, folderPath: result.filePaths[0] };
+});
+
+ipcMain.handle('lingua:save-files', async (_event, payload) => {
+  const targetDir =
+    payload && typeof payload.folderPath === 'string' && payload.folderPath.trim()
+      ? path.resolve(payload.folderPath.trim())
+      : path.join(app.getPath('documents'), 'LINGUA-AI-Ciktilar');
+
+  const files = payload && Array.isArray(payload.files) ? payload.files : [];
+  if (files.length === 0) {
+    return { ok: false, error: 'Kaydedilecek dosya bulunamadı.' };
+  }
+
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    let savedCount = 0;
+
+    for (const item of files.slice(0, 1000)) {
+      const safeName = sanitizeDesktopFilename(item?.filename, `dosya_${savedCount + 1}.png`);
+      const fullPath = path.resolve(targetDir, safeName);
+      if (!fullPath.startsWith(targetDir + path.sep)) continue;
+
+      if (item?.buffer && (item.buffer instanceof Uint8Array || Buffer.isBuffer(item.buffer))) {
+        fs.writeFileSync(fullPath, Buffer.from(item.buffer));
+        savedCount++;
+      } else if (typeof item?.dataUrl === 'string') {
+        const match = /^data:([^;]+);base64,(.+)$/.exec(item.dataUrl);
+        if (match) {
+          fs.writeFileSync(fullPath, Buffer.from(match[2], 'base64'));
+          savedCount++;
+        }
+      } else if (typeof item?.textContent === 'string') {
+        fs.writeFileSync(fullPath, item.textContent, 'utf8');
+        savedCount++;
+      }
+    }
+
+    return { ok: true, savedCount, folderPath: targetDir };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : 'Dosyalar klasöre yazılamadı.' };
+  }
+});
+
+ipcMain.handle('lingua:open-folder', async (_event, folderPath) => {
+  if (typeof folderPath !== 'string' || !folderPath.trim()) return { ok: false };
+  const resolved = path.resolve(folderPath.trim());
+  const errMsg = await shell.openPath(resolved);
+  return { ok: !errMsg, error: errMsg || undefined };
+});
 
 app.whenReady().then(async () => {
   app.setAppUserModelId('com.linguaai.desktop');

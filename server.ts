@@ -1169,14 +1169,27 @@ app.post('/api/gemini/dictionary', async (req, res) => {
   }
 });
 
-// 5b. Toplu Çevrilen Fotoğrafları Sunucuda Ayrı Bir Klasöre Kaydetme (Uygulama / Yerel Sunucu Modu)
+function sanitizeExportFilename(rawName: unknown, fallback: string): string {
+  const base = path.basename(String(rawName || fallback));
+  const cleaned = base
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+    .replace(/\.+$/g, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return fallback;
+  return cleaned.slice(0, 180);
+}
+
+// 5b. Toplu Çevrilen Fotoğrafları Sunucuda Klasöre Kaydetme (Orijinal Dosya Adı Korumalı)
 app.post('/api/batch/save-folder', (req, res) => {
   try {
+    const createSubfolder = req.body?.createSubfolder !== false;
     const rawFolder = sanitizeString(req.body?.folderName || `toplu-ceviri-${Date.now()}`, 80)
-      .replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u011E\u011F\u0130\u0131\u015E\u015F\u00DC\u00FC\u00D6\u00F6\u00C7\u00E7]/g, '_');
+      .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+      .replace(/\.+$/g, '')
+      .trim();
     const folderName = rawFolder || `toplu-ceviri-${Date.now()}`;
-    const targetDir = path.resolve(EXPORTS_DIR, folderName);
-    if (!targetDir.startsWith(EXPORTS_DIR + path.sep)) {
+    const targetDir = createSubfolder ? path.resolve(EXPORTS_DIR, folderName) : EXPORTS_DIR;
+    if (createSubfolder && !targetDir.startsWith(EXPORTS_DIR + path.sep)) {
       res.status(400).json({ error: 'Geçersiz klasör adı.' });
       return;
     }
@@ -1190,15 +1203,18 @@ app.post('/api/batch/save-folder', (req, res) => {
     fs.mkdirSync(targetDir, { recursive: true });
     let savedCount = 0;
 
-    for (const item of files.slice(0, 250)) {
-      const safeName = path.basename(String(item?.filename || `gorsel_${savedCount + 1}.png`)).replace(/[^a-zA-Z0-9._-]/g, '_');
+    for (const item of files.slice(0, 1000)) {
+      const safeName = sanitizeExportFilename(item?.filename, `gorsel_${savedCount + 1}.png`);
+      const fullPath = path.resolve(targetDir, safeName);
+      if (!fullPath.startsWith(targetDir + path.sep)) continue;
+
       const dataUrl = String(item?.dataUrl || '');
       const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
       if (match) {
-        fs.writeFileSync(path.join(targetDir, safeName), Buffer.from(match[2], 'base64'));
+        fs.writeFileSync(fullPath, Buffer.from(match[2], 'base64'));
         savedCount++;
       } else if (typeof item?.textContent === 'string') {
-        fs.writeFileSync(path.join(targetDir, safeName), item.textContent, 'utf8');
+        fs.writeFileSync(fullPath, item.textContent, 'utf8');
         savedCount++;
       }
     }
@@ -1207,7 +1223,7 @@ app.post('/api/batch/save-folder', (req, res) => {
       ok: true,
       savedCount,
       folderPath: targetDir,
-      folderName,
+      folderName: createSubfolder ? folderName : path.basename(targetDir),
     });
   } catch (err) {
     const info = getRouteError(err);

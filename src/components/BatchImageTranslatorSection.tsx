@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  FolderCheck,
   FolderOpen,
   FolderOutput,
   HardDrive,
@@ -32,13 +33,19 @@ import {
 } from '../lib/languages';
 
 type ItemStatus = 'pending' | 'processing' | 'done' | 'error';
+type OutputFormatOption = 'original' | 'png' | 'jpeg' | 'webp';
+
+const MAX_BATCH_FILES = 1000;
+const OUTPUT_DIR_STORAGE_KEY = 'lingua_ai_output_dir_v1';
 
 interface BatchPhotoItem {
   id: string;
   file: File;
   name: string;
+  outputName: string;
   originalUrl: string;
   status: ItemStatus;
+  savedToFolder?: boolean;
   error?: string;
   detectedLangName?: string;
   extractedText?: string;
@@ -55,11 +62,61 @@ interface BatchImageTranslatorSectionProps {
   onAddHistory: (entry: Omit<HistoryItem, 'id' | 'createdAt' | 'favorite'>) => void;
 }
 
-function buildOutputFilename(originalName: string, index: number, targetLang: string, format: 'png' | 'jpeg'): string {
-  const pad = String(index + 1).padStart(3, '0');
-  const base = originalName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-\u00C0-\u024F]/g, '_').slice(0, 48) || 'gorsel';
-  const ext = format === 'jpeg' ? 'jpg' : 'png';
-  return `${pad}_${base}_${targetLang}.${ext}`;
+function sanitizeKeepUnicodeFilename(raw: string): string {
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+    .replace(/\.+$/g, '')
+    .trim();
+  return cleaned || 'gorsel';
+}
+
+function detectRenderFormat(file: File, chosen: OutputFormatOption): 'png' | 'jpeg' | 'webp' {
+  if (chosen !== 'original') return chosen;
+  const mime = (file.type || '').toLowerCase();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (mime === 'image/jpeg' || ext === 'jpg' || ext === 'jpeg') return 'jpeg';
+  if (mime === 'image/webp' || ext === 'webp') return 'webp';
+  return 'png';
+}
+
+function computeOutputName(
+  originalName: string,
+  index: number,
+  targetLang: string,
+  formatOption: OutputFormatOption,
+  keepOriginalName: boolean,
+  usedNames: Set<string>
+): string {
+  const dotIdx = originalName.lastIndexOf('.');
+  const rawBase = dotIdx > 0 ? originalName.slice(0, dotIdx) : originalName;
+  const rawExt = dotIdx > 0 ? originalName.slice(dotIdx + 1).toLowerCase() : 'png';
+
+  const safeBase = sanitizeKeepUnicodeFilename(rawBase);
+  const ext =
+    formatOption === 'original'
+      ? ['jpg', 'jpeg', 'png', 'webp'].includes(rawExt)
+        ? rawExt
+        : 'png'
+      : formatOption === 'jpeg'
+        ? 'jpg'
+        : formatOption;
+
+  let candidate = keepOriginalName
+    ? `${safeBase}.${ext}`
+    : `${String(index + 1).padStart(3, '0')}_${safeBase}_${targetLang}.${ext}`;
+
+  // Aynı isimli birden fazla dosya varsa çakışmayı önle
+  const lowerKey = candidate.toLocaleLowerCase('tr-TR');
+  if (usedNames.has(lowerKey)) {
+    let counter = 2;
+    const baseWithoutExt = candidate.slice(0, -(ext.length + 1));
+    while (usedNames.has(`${baseWithoutExt} (${counter}).${ext}`.toLocaleLowerCase('tr-TR'))) {
+      counter++;
+    }
+    candidate = `${baseWithoutExt} (${counter}).${ext}`;
+  }
+  usedNames.add(candidate.toLocaleLowerCase('tr-TR'));
+  return candidate;
 }
 
 export function BatchImageTranslatorSection({
@@ -71,8 +128,22 @@ export function BatchImageTranslatorSection({
   const [targetLang, setTargetLang] = useState(defaultTargetLang);
   const [ocrLang, setOcrLang] = useState('eng');
   const [style, setStyle] = useState<TranslationStyle>(defaultStyle);
-  const [outputFormat, setOutputFormat] = useState<'png' | 'jpeg'>('png');
+  const [outputFormat, setOutputFormat] = useState<OutputFormatOption>('original');
+  const [keepOriginalName, setKeepOriginalName] = useState(true);
+  const [autoSaveOnDone, setAutoSaveOnDone] = useState(false);
+  const [createReportFile, setCreateReportFile] = useState(true);
   const [useAiVision, setUseAiVision] = useState(false);
+
+  const [desktopOutputDir, setDesktopOutputDir] = useState<string>(() => {
+    try {
+      return localStorage.getItem(OUTPUT_DIR_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [pickedDirName, setPickedDirName] = useState<string>('');
+  const pickedDirHandleRef = useRef<FileSystemDirectoryHandle | null>(null);
+  const lastSavedFolderPathRef = useRef<string>('');
 
   const [isRunning, setIsRunning] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -87,23 +158,57 @@ export function BatchImageTranslatorSection({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const pausedRef = useRef(false);
   const cancelledRef = useRef(false);
+  const autoSaveRef = useRef(false);
+
+  const isElectronDesktop = Boolean(window.linguaDesktop?.isDesktop && window.linguaDesktop?.chooseFolder);
 
   useEffect(() => {
     pausedRef.current = isPaused;
   }, [isPaused]);
+
+  useEffect(() => {
+    autoSaveRef.current = autoSaveOnDone;
+  }, [autoSaveOnDone]);
+
+  // Masaüstü uygulamasında varsayılan Belgeler\LINGUA-AI-Ciktilar klasörünü al
+  useEffect(() => {
+    if (isElectronDesktop && !desktopOutputDir && window.linguaDesktop?.getDefaultOutputDir) {
+      window.linguaDesktop
+        .getDefaultOutputDir()
+        .then((dir) => {
+          if (dir) setDesktopOutputDir(dir);
+        })
+        .catch(() => {});
+    }
+  }, [isElectronDesktop, desktopOutputDir]);
+
+  // Kullanıcı dosya adı veya format seçeneğini değiştirdiğinde çıktı adlarını güncelle
+  const resolvedOutputNames = useMemo(() => {
+    const used = new Set<string>();
+    const map = new Map<string, string>();
+    items.forEach((it, idx) => {
+      map.set(
+        it.id,
+        computeOutputName(it.name, idx, targetLang, outputFormat, keepOriginalName, used)
+      );
+    });
+    return map;
+  }, [items, targetLang, outputFormat, keepOriginalName]);
 
   const stats = useMemo(() => {
     let done = 0;
     let error = 0;
     let processing = 0;
     let pending = 0;
+    let saved = 0;
     for (const it of items) {
       if (it.status === 'done') done++;
       else if (it.status === 'error') error++;
       else if (it.status === 'processing') processing++;
       else pending++;
+      if (it.savedToFolder) saved++;
     }
-    return { total: items.length, done, error, processing, pending };
+    return { total: items.length, done, error, processing, pending, saved };
   }, [items]);
 
   const filteredItems = useMemo(() => {
@@ -119,21 +224,24 @@ export function BatchImageTranslatorSection({
   function addFiles(fileList: FileList | File[]) {
     setErrorBanner(null);
     setSaveMessage(null);
-    const incoming = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    const incoming = Array.from(fileList).filter((f) =>
+      f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name)
+    );
     if (incoming.length === 0) {
       setErrorBanner('Seçilen dosyalar arasında geçerli görsel (PNG, JPEG, WebP) bulunamadı.');
       return;
     }
 
-    const mapped: BatchPhotoItem[] = incoming.slice(0, 250).map((file, idx) => ({
+    const mapped: BatchPhotoItem[] = incoming.slice(0, MAX_BATCH_FILES).map((file, idx) => ({
       id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
       file,
       name: file.name,
+      outputName: file.name,
       originalUrl: URL.createObjectURL(file),
       status: 'pending',
     }));
 
-    setItems((prev) => [...prev, ...mapped].slice(0, 250));
+    setItems((prev) => [...prev, ...mapped].slice(0, MAX_BATCH_FILES));
   }
 
   function removeItem(id: string) {
@@ -160,7 +268,75 @@ export function BatchImageTranslatorSection({
     setErrorBanner(null);
   }
 
-  async function processSingleItem(item: BatchPhotoItem): Promise<void> {
+  async function handleChooseOutputFolder() {
+    setErrorBanner(null);
+    setSaveMessage(null);
+
+    if (isElectronDesktop && window.linguaDesktop?.chooseFolder) {
+      const res = await window.linguaDesktop.chooseFolder(desktopOutputDir || undefined);
+      if (!res.canceled && res.folderPath) {
+        setDesktopOutputDir(res.folderPath);
+        lastSavedFolderPathRef.current = res.folderPath;
+        try {
+          localStorage.setItem(OUTPUT_DIR_STORAGE_KEY, res.folderPath);
+        } catch {
+          // ignore
+        }
+        setAutoSaveOnDone(true);
+        setSaveMessage(`Çıktı klasörü ayarlandı: ${res.folderPath}`);
+      }
+      return;
+    }
+
+    const picker = (
+      window as unknown as {
+        showDirectoryPicker?: (opts?: { mode?: string }) => Promise<FileSystemDirectoryHandle>;
+      }
+    ).showDirectoryPicker;
+
+    if (typeof picker !== 'function') {
+      setErrorBanner(
+        'Tarayıcınız doğrudan klasör seçmeyi desteklemiyor. Chrome, Edge veya LINGUA AI Windows masaüstü uygulamasını kullanın; aksi halde ZIP ile tek tıkla indirebilirsiniz.'
+      );
+      return;
+    }
+
+    try {
+      const handle = await picker({ mode: 'readwrite' });
+      pickedDirHandleRef.current = handle;
+      setPickedDirName(handle.name);
+      setAutoSaveOnDone(true);
+      setSaveMessage(`Çıktı klasörü seçildi: ${handle.name} (Çevrilen dosyalar doğrudan orijinal adlarıyla kaydedilecek).`);
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        setErrorBanner(err instanceof Error ? err.message : 'Klasör seçilemedi.');
+      }
+    }
+  }
+
+  async function writeSingleBlobToActiveFolder(filename: string, blob: Blob): Promise<boolean> {
+    if (isElectronDesktop && window.linguaDesktop?.saveFiles && desktopOutputDir) {
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      const res = await window.linguaDesktop.saveFiles({
+        folderPath: desktopOutputDir,
+        files: [{ filename, buffer: buf }],
+      });
+      if (res.ok && res.folderPath) lastSavedFolderPathRef.current = res.folderPath;
+      return Boolean(res.ok);
+    }
+
+    if (pickedDirHandleRef.current) {
+      const fileHandle = await pickedDirHandleRef.current.getFileHandle(filename, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return true;
+    }
+
+    return false;
+  }
+
+  async function processSingleItem(item: BatchPhotoItem, outName: string): Promise<void> {
     setItems((prev) =>
       prev.map((it) => (it.id === item.id ? { ...it, status: 'processing', error: undefined } : it))
     );
@@ -170,7 +346,7 @@ export function BatchImageTranslatorSection({
       const res = await fetch('/api/gemini/image-translate', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
+          'Content-Type': 'application/json; charset=utf-8',
           ...getApiConfigHeaders(),
         },
         body: JSON.stringify({
@@ -188,7 +364,17 @@ export function BatchImageTranslatorSection({
       }
 
       const blocks: ImageBlock[] = Array.isArray(data.blocks) ? data.blocks : [];
-      const rendered = await renderTranslatedImageToBlob(dataUrl, blocks, outputFormat, 0.94);
+      const renderFmt = detectRenderFormat(item.file, outputFormat);
+      const rendered = await renderTranslatedImageToBlob(dataUrl, blocks, renderFmt, 0.94);
+
+      let savedToFolder = false;
+      if (autoSaveRef.current && ((isElectronDesktop && desktopOutputDir) || pickedDirHandleRef.current)) {
+        try {
+          savedToFolder = await writeSingleBlobToActiveFolder(outName, rendered.blob);
+        } catch {
+          savedToFolder = false;
+        }
+      }
 
       setItems((prev) =>
         prev.map((it) =>
@@ -196,6 +382,8 @@ export function BatchImageTranslatorSection({
             ? {
                 ...it,
                 status: 'done',
+                outputName: outName,
+                savedToFolder,
                 detectedLangName: data.detectedLangName,
                 extractedText: data.extractedText || '',
                 translatedText: data.translatedText || '',
@@ -237,7 +425,9 @@ export function BatchImageTranslatorSection({
         if (cancelledRef.current) break;
         const idx = cursor++;
         if (idx >= queue.length) break;
-        await processSingleItem(queue[idx]);
+        const currentItem = queue[idx];
+        const outName = resolvedOutputNames.get(currentItem.id) || currentItem.name;
+        await processSingleItem(currentItem, outName);
       }
     };
 
@@ -248,7 +438,7 @@ export function BatchImageTranslatorSection({
       onAddHistory({
         type: 'batch_image',
         sourceText: `${queue.length} adet toplu fotoğraf`,
-        translation: `${getLanguageName(targetLang)} diline otomatik çevrildi ve düzenlendi.`,
+        translation: `${getLanguageName(targetLang)} diline çevrildi (${keepOriginalName ? 'orijinal dosya adlarıyla' : 'numaralı adlarla'}).`,
         sourceLang: ocrLang,
         detectedLangName: 'Toplu Görsel',
         targetLang,
@@ -261,7 +451,8 @@ export function BatchImageTranslatorSection({
     if (!item.blocks) return;
     const updatedBlocks = item.blocks.map((b, i) => (i === blockIdx ? { ...b, translated: nextTranslated } : b));
     const dataUrl = await fileToDataUrl(item.file);
-    const rendered = await renderTranslatedImageToBlob(dataUrl, updatedBlocks, outputFormat, 0.94);
+    const renderFmt = detectRenderFormat(item.file, outputFormat);
+    const rendered = await renderTranslatedImageToBlob(dataUrl, updatedBlocks, renderFmt, 0.94);
 
     setItems((prev) =>
       prev.map((it) =>
@@ -272,6 +463,7 @@ export function BatchImageTranslatorSection({
               translatedText: updatedBlocks.map((b) => b.translated).join('\n'),
               editedDataUrl: rendered.dataUrl,
               editedBlob: rendered.blob,
+              savedToFolder: false,
             }
           : it
       )
@@ -280,15 +472,16 @@ export function BatchImageTranslatorSection({
 
   function buildReportText(doneItems: BatchPhotoItem[]): string {
     const lines = [
-      `LINGUA AI — Toplu Fotoğraf Çeviri Raporu`,
+      'LINGUA AI — Toplu Fotoğraf Çeviri Raporu',
       `Tarih: ${new Date().toLocaleString('tr-TR')}`,
       `Hedef Dil: ${getLanguageName(targetLang)} (${targetLang})`,
+      `Dosya Adlandırma: ${keepOriginalName ? 'Orijinal dosya adı korundu' : 'Numaralı + dil kodu'}`,
       `Toplam Çevrilen Fotoğraf: ${doneItems.length}`,
       '='.repeat(60),
       '',
     ];
     doneItems.forEach((it, idx) => {
-      const outName = buildOutputFilename(it.name, idx, targetLang, outputFormat);
+      const outName = resolvedOutputNames.get(it.id) || it.name;
       lines.push(`[${idx + 1}] ${it.name} -> ${outName}`);
       lines.push(`Algılanan Dil: ${it.detectedLangName || '-'} | Motor: ${it.engine || '-'}`);
       lines.push(`Orijinal Metin:\n${it.extractedText || '(Metin algılanmadı)'}`);
@@ -298,7 +491,18 @@ export function BatchImageTranslatorSection({
     return lines.join('\n');
   }
 
-  // Seçenek 1: Tek bir ayrı ZIP dosyası olarak indir
+  async function handleDownloadSingle(item: BatchPhotoItem) {
+    if (!item.editedBlob) return;
+    const outName = resolvedOutputNames.get(item.id) || item.name;
+    const url = URL.createObjectURL(item.editedBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = outName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  // Seçenek 1: Tek ZIP olarak indir (Orijinal dosya adları korunarak)
   async function handleDownloadZip() {
     const doneItems = items.filter((it) => it.status === 'done' && it.editedBlob);
     if (doneItems.length === 0) {
@@ -311,35 +515,38 @@ export function BatchImageTranslatorSection({
     setSaveMessage(null);
     try {
       const zip = new JSZip();
-      const folderName = `cevrilen-fotograflar-${targetLang}`;
-      const folder = zip.folder(folderName);
-      if (!folder) throw new Error('ZIP klasörü oluşturulamadı.');
-
-      doneItems.forEach((it, idx) => {
+      for (const it of doneItems) {
         if (it.editedBlob) {
-          folder.file(buildOutputFilename(it.name, idx, targetLang, outputFormat), it.editedBlob);
+          const outName = resolvedOutputNames.get(it.id) || it.name;
+          zip.file(outName, it.editedBlob);
         }
+      }
+
+      if (createReportFile) {
+        zip.file('ceviri-raporu.txt', buildReportText(doneItems));
+        zip.file(
+          'ceviri-raporu.json',
+          JSON.stringify(
+            doneItems.map((it, idx) => ({
+              index: idx + 1,
+              originalFile: it.name,
+              outputFile: resolvedOutputNames.get(it.id) || it.name,
+              detectedLang: it.detectedLangName,
+              engine: it.engine,
+              extractedText: it.extractedText,
+              translatedText: it.translatedText,
+            })),
+            null,
+            2
+          )
+        );
+      }
+
+      const content = await zip.generateAsync({
+        type: 'blob',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 },
       });
-
-      folder.file('ceviri-raporu.txt', buildReportText(doneItems));
-      folder.file(
-        'ceviri-raporu.json',
-        JSON.stringify(
-          doneItems.map((it, idx) => ({
-            index: idx + 1,
-            originalFile: it.name,
-            outputFile: buildOutputFilename(it.name, idx, targetLang, outputFormat),
-            detectedLang: it.detectedLangName,
-            engine: it.engine,
-            extractedText: it.extractedText,
-            translatedText: it.translatedText,
-          })),
-          null,
-          2
-        )
-      );
-
-      const content = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
       const url = URL.createObjectURL(content);
       const a = document.createElement('a');
       const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
@@ -347,7 +554,9 @@ export function BatchImageTranslatorSection({
       a.download = `lingua-ai-toplu-ceviri-${targetLang}-${stamp}.zip`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
-      setSaveMessage(`${doneItems.length} fotoğraf tek bir ayrı ZIP dosyası içinde başarıyla indirildi.`);
+      setSaveMessage(
+        `${doneItems.length} fotoğraf ${keepOriginalName ? 'orijinal dosya adlarıyla' : 'numaralı adlarla'} ZIP dosyası olarak indirildi.`
+      );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'ZIP oluşturulurken hata oluştu.');
     } finally {
@@ -355,46 +564,116 @@ export function BatchImageTranslatorSection({
     }
   }
 
-  // Seçenek 2: Bilgisayarda ayrı bir klasöre doğrudan kaydet (File System Access API)
-  async function handleSaveToPickedDirectory() {
+  // Seçenek 2: Seçilen klasöre doğrudan kaydet (Electron native klasör veya Tarayıcı File System Access API)
+  async function handleSaveToChosenFolder() {
     const doneItems = items.filter((it) => it.status === 'done' && it.editedBlob);
     if (doneItems.length === 0) {
       setErrorBanner('Kaydedilecek tamamlanmış fotoğraf bulunmuyor.');
       return;
     }
 
-    const picker = (window as unknown as { showDirectoryPicker?: (opts?: { mode?: string }) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
-    if (typeof picker !== 'function') {
-      // Tarayıcı desteklemiyorsa otomatik olarak ZIP indirmeye yönlendir
-      await handleDownloadZip();
+    setErrorBanner(null);
+    setSaveMessage(null);
+
+    // Electron masaüstü modu
+    if (isElectronDesktop && window.linguaDesktop?.saveFiles) {
+      let targetDir = desktopOutputDir;
+      if (!targetDir && window.linguaDesktop.chooseFolder) {
+        const picked = await window.linguaDesktop.chooseFolder();
+        if (picked.canceled || !picked.folderPath) return;
+        targetDir = picked.folderPath;
+        setDesktopOutputDir(targetDir);
+        try {
+          localStorage.setItem(OUTPUT_DIR_STORAGE_KEY, targetDir);
+        } catch {
+          // ignore
+        }
+      }
+      if (!targetDir) return;
+
+      setSavingStatus('Seçilen klasöre kaydediliyor...');
+      try {
+        const payloadFiles: Array<{ filename: string; buffer?: Uint8Array; textContent?: string }> = [];
+        for (const it of doneItems) {
+          if (!it.editedBlob) continue;
+          const outName = resolvedOutputNames.get(it.id) || it.name;
+          payloadFiles.push({
+            filename: outName,
+            buffer: new Uint8Array(await it.editedBlob.arrayBuffer()),
+          });
+        }
+        if (createReportFile) {
+          payloadFiles.push({
+            filename: 'ceviri-raporu.txt',
+            textContent: buildReportText(doneItems),
+          });
+        }
+        const res = await window.linguaDesktop.saveFiles({
+          folderPath: targetDir,
+          files: payloadFiles,
+        });
+        if (!res.ok) throw new Error(res.error || 'Klasöre yazılamadı.');
+        lastSavedFolderPathRef.current = res.folderPath || targetDir;
+        setItems((prev) =>
+          prev.map((it) => (it.status === 'done' ? { ...it, savedToFolder: true } : it))
+        );
+        setSaveMessage(
+          `${res.savedCount} dosya orijinal adlarıyla kaydedildi: ${res.folderPath || targetDir}`
+        );
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : 'Klasöre kaydetme başarısız.');
+      } finally {
+        setSavingStatus(null);
+      }
       return;
     }
 
-    setSavingStatus('Klasöre kaydediliyor...');
-    setErrorBanner(null);
-    setSaveMessage(null);
-    try {
-      const rootHandle = await picker({ mode: 'readwrite' });
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-      const subFolderName = `LINGUA_AI_Ceviri_${targetLang.toUpperCase()}_${stamp}`;
-      const subDir = await rootHandle.getDirectoryHandle(subFolderName, { create: true });
+    // Tarayıcı File System Access API
+    let rootHandle = pickedDirHandleRef.current;
+    if (!rootHandle) {
+      const picker = (
+        window as unknown as {
+          showDirectoryPicker?: (opts?: { mode?: string }) => Promise<FileSystemDirectoryHandle>;
+        }
+      ).showDirectoryPicker;
+      if (typeof picker !== 'function') {
+        await handleDownloadZip();
+        return;
+      }
+      try {
+        rootHandle = await picker({ mode: 'readwrite' });
+        pickedDirHandleRef.current = rootHandle;
+        setPickedDirName(rootHandle.name);
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          setErrorBanner(err instanceof Error ? err.message : 'Klasör seçilemedi.');
+        }
+        return;
+      }
+    }
 
-      for (let idx = 0; idx < doneItems.length; idx++) {
-        const it = doneItems[idx];
+    setSavingStatus(`"${rootHandle.name}" klasörüne kaydediliyor...`);
+    try {
+      for (const it of doneItems) {
         if (!it.editedBlob) continue;
-        const fname = buildOutputFilename(it.name, idx, targetLang, outputFormat);
-        const fileHandle = await subDir.getFileHandle(fname, { create: true });
+        const outName = resolvedOutputNames.get(it.id) || it.name;
+        const fileHandle = await rootHandle.getFileHandle(outName, { create: true });
         const writable = await fileHandle.createWritable();
         await writable.write(it.editedBlob);
         await writable.close();
       }
-
-      const reportHandle = await subDir.getFileHandle('ceviri-raporu.txt', { create: true });
-      const reportWritable = await reportHandle.createWritable();
-      await reportWritable.write(buildReportText(doneItems));
-      await reportWritable.close();
-
-      setSaveMessage(`${doneItems.length} fotoğraf seçtiğiniz konumda "${subFolderName}" adlı ayrı klasöre kaydedildi.`);
+      if (createReportFile) {
+        const reportHandle = await rootHandle.getFileHandle('ceviri-raporu.txt', { create: true });
+        const reportWritable = await reportHandle.createWritable();
+        await reportWritable.write(buildReportText(doneItems));
+        await reportWritable.close();
+      }
+      setItems((prev) =>
+        prev.map((it) => (it.status === 'done' ? { ...it, savedToFolder: true } : it))
+      );
+      setSaveMessage(
+        `${doneItems.length} fotoğraf doğrudan "${rootHandle.name}" klasörüne ${keepOriginalName ? 'orijinal dosya adlarıyla' : 'numaralı adlarla'} kaydedildi.`
+      );
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
         setErrorBanner(err instanceof Error ? err.message : 'Klasöre kaydetme başarısız.');
@@ -418,41 +697,45 @@ export function BatchImageTranslatorSection({
     try {
       const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
       const folderName = `toplu-ceviri-${targetLang}-${stamp}`;
-      const payloadFiles = doneItems.map((it, idx) => ({
-        filename: buildOutputFilename(it.name, idx, targetLang, outputFormat),
-        dataUrl: it.editedDataUrl,
-      }));
-      payloadFiles.push({
-        filename: 'ceviri-raporu.txt',
-        dataUrl: undefined as unknown as string,
-      });
+      const filesToSend: Array<{ filename: string; dataUrl?: string; textContent?: string }> = doneItems.map(
+        (it) => ({
+          filename: resolvedOutputNames.get(it.id) || it.name,
+          dataUrl: it.editedDataUrl,
+        })
+      );
+      if (createReportFile) {
+        filesToSend.push({
+          filename: 'ceviri-raporu.txt',
+          textContent: buildReportText(doneItems),
+        });
+      }
 
       const res = await fetch('/api/batch/save-folder', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
         body: JSON.stringify({
           folderName,
-          files: [
-            ...doneItems.map((it, idx) => ({
-              filename: buildOutputFilename(it.name, idx, targetLang, outputFormat),
-              dataUrl: it.editedDataUrl,
-            })),
-            {
-              filename: 'ceviri-raporu.txt',
-              textContent: buildReportText(doneItems),
-            },
-          ],
+          createSubfolder: true,
+          files: filesToSend,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Sunucu klasörüne kaydedilemedi.');
-      setSaveMessage(`${data.savedCount} dosya ayrı klasöre kaydedildi: ${data.folderPath}`);
+      lastSavedFolderPathRef.current = data.folderPath;
+      setItems((prev) =>
+        prev.map((it) => (it.status === 'done' ? { ...it, savedToFolder: true } : it))
+      );
+      setSaveMessage(`${data.savedCount} dosya kaydedildi: ${data.folderPath}`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Kayıt sırasında hata oluştu.');
     } finally {
       setSavingStatus(null);
     }
   }
+
+  const activeOutputLabel = isElectronDesktop
+    ? desktopOutputDir || 'Belgeler\\LINGUA-AI-Ciktilar'
+    : pickedDirName || 'Henüz klasör seçilmedi (ZIP indirilebilir veya klasör seçebilirsiniz)';
 
   const progressPct = stats.total > 0 ? Math.round(((stats.done + stats.error) / stats.total) * 100) : 0;
 
@@ -462,11 +745,74 @@ export function BatchImageTranslatorSection({
         <div>
           <h1 className="text-2xl font-semibold text-slate-900 dark:text-white flex items-center gap-2.5">
             <Images className="h-6 w-6 text-indigo-500" />
-            Toplu Fotoğraf Çevirisi ve Otomatik Düzenleme (100+ Görsel)
+            Toplu Fotoğraf Çevirisi (100+ Görsel)
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Aynı anda 100’den fazla fotoğraf veya klasör yükleyin; tüm yazıları seçtiğiniz dile çevirip görsel üzerine otomatik yerleştirsin ve hepsini tek bir ayrı dosyada veya klasörde kaydetsin.
+            100’den fazla fotoğraf veya klasör ekleyin; yerel LibreTranslate + OCR ile çevirip orijinal dosya adlarıyla seçtiğiniz klasöre veya ZIP dosyasına toplu kaydedin.
           </p>
+        </div>
+      </div>
+
+      {/* Output Folder & Naming Bar */}
+      <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/5 dark:bg-[#111522] p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+            <FolderCheck className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              Çıktı Klasörü (Kaydedilecek Konum)
+            </div>
+            <div
+              className="mt-0.5 truncate text-xs font-mono text-slate-600 dark:text-slate-300"
+              title={activeOutputLabel}
+            >
+              {activeOutputLabel}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleChooseOutputFolder}
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+          >
+            <FolderOutput className="h-3.5 w-3.5" />
+            Çıktı Klasörü Seç
+          </button>
+
+          {isElectronDesktop && lastSavedFolderPathRef.current && window.linguaDesktop?.openFolder && (
+            <button
+              type="button"
+              onClick={() => void window.linguaDesktop?.openFolder?.(lastSavedFolderPathRef.current)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 cursor-pointer"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              Klasörü Aç
+            </button>
+          )}
+
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0D14] px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={keepOriginalName}
+              onChange={(e) => setKeepOriginalName(e.target.checked)}
+              className="accent-indigo-600"
+            />
+            Orijinal dosya adıyla kaydet
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0D14] px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoSaveOnDone}
+              onChange={(e) => setAutoSaveOnDone(e.target.checked)}
+              disabled={!isElectronDesktop && !pickedDirName}
+              className="accent-indigo-600"
+            />
+            Çevrilince otomatik kaydet
+          </label>
         </div>
       </div>
 
@@ -560,13 +906,25 @@ export function BatchImageTranslatorSection({
 
           <select
             value={outputFormat}
-            onChange={(e) => setOutputFormat(e.target.value as 'png' | 'jpeg')}
+            onChange={(e) => setOutputFormat(e.target.value as OutputFormatOption)}
             aria-label="Çıktı formatı"
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0D14] px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
           >
-            <option value="png">Kayıt: PNG (Kayıpsız)</option>
-            <option value="jpeg">Kayıt: JPEG (Hafif)</option>
+            <option value="original">Format: Orijinaliyle Aynı</option>
+            <option value="png">Format: PNG (Kayıpsız)</option>
+            <option value="jpeg">Format: JPEG (Hafif)</option>
+            <option value="webp">Format: WebP</option>
           </select>
+
+          <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={createReportFile}
+              onChange={(e) => setCreateReportFile(e.target.checked)}
+              className="accent-indigo-600"
+            />
+            Çeviri raporu ekle
+          </label>
 
           <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
             <input
@@ -576,7 +934,7 @@ export function BatchImageTranslatorSection({
               className="accent-indigo-600"
             />
             <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-            AI Vision OCR (Gemini)
+            AI Vision OCR (İsteğe bağlı)
           </label>
         </div>
 
@@ -632,21 +990,21 @@ export function BatchImageTranslatorSection({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={handleDownloadZip}
+                onClick={handleSaveToChosenFolder}
                 disabled={Boolean(savingStatus)}
                 className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
               >
-                <Download className="h-3.5 w-3.5" />
-                Hepsini Tek ZIP Dosyasında Kaydet ({stats.done})
+                <FolderOutput className="h-3.5 w-3.5" />
+                Seçili Klasöre Kaydet ({stats.done})
               </button>
               <button
                 type="button"
-                onClick={handleSaveToPickedDirectory}
+                onClick={handleDownloadZip}
                 disabled={Boolean(savingStatus)}
                 className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
               >
-                <FolderOutput className="h-3.5 w-3.5" />
-                Ayrı Klasöre Kaydet (Cihaz)
+                <Download className="h-3.5 w-3.5" />
+                Toplu ZIP İndir ({stats.done})
               </button>
               <button
                 type="button"
@@ -666,12 +1024,17 @@ export function BatchImageTranslatorSection({
           <div className="space-y-1.5 pt-1">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>
-                İlerleme: <strong className="text-slate-900 dark:text-white">{stats.done + stats.error} / {stats.total}</strong> ({progressPct}%)
+                İlerleme:{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {stats.done + stats.error} / {stats.total}
+                </strong>{' '}
+                ({progressPct}%)
                 {stats.processing > 0 ? ` · ${stats.processing} görsel işleniyor...` : ''}
                 {savingStatus ? ` · ${savingStatus}` : ''}
               </span>
               <span className="flex items-center gap-3">
                 <span className="text-emerald-600 dark:text-emerald-400">Tamamlanan: {stats.done}</span>
+                {stats.saved > 0 && <span className="text-indigo-500">Kaydedilen: {stats.saved}</span>}
                 {stats.error > 0 && <span className="text-rose-500">Hatalı: {stats.error}</span>}
                 <span>Bekleyen: {stats.pending}</span>
               </span>
@@ -693,9 +1056,20 @@ export function BatchImageTranslatorSection({
       )}
 
       {saveMessage && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{saveMessage}</span>
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{saveMessage}</span>
+          </div>
+          {isElectronDesktop && lastSavedFolderPathRef.current && window.linguaDesktop?.openFolder && (
+            <button
+              type="button"
+              onClick={() => void window.linguaDesktop?.openFolder?.(lastSavedFolderPathRef.current)}
+              className="rounded-md border border-emerald-500/40 px-2.5 py-1 text-xs font-semibold hover:bg-emerald-500/15 cursor-pointer"
+            >
+              Klasörü Aç
+            </button>
+          )}
         </div>
       )}
 
@@ -715,7 +1089,7 @@ export function BatchImageTranslatorSection({
             100+ fotoğrafı buraya sürükleyip bırakın veya tıklayıp seçin
           </p>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 max-w-lg">
-            Tüm fotoğraflar sırayla OCR ile taranır, seçtiğiniz dile çevrilir, yazılar görsel üzerine otomatik yerleştirilir ve tek tıkla ayrı bir ZIP dosyasına veya klasöre kaydedilir.
+            Her fotoğraf kendi orijinal dosya adıyla (ör. <code className="font-mono">sayfa_01.jpg → sayfa_01.jpg</code>) çevrilip seçtiğiniz klasöre veya tek bir ZIP dosyasına kaydedilir.
           </p>
         </div>
       ) : (
@@ -746,87 +1120,104 @@ export function BatchImageTranslatorSection({
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-            {filteredItems.map((it) => (
-              <div
-                key={it.id}
-                className="group relative flex flex-col overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522]"
-              >
-                <div className="relative aspect-[4/3] bg-slate-100 dark:bg-[#0B0D14] overflow-hidden">
-                  <img
-                    src={it.editedDataUrl || it.originalUrl}
-                    alt={it.name}
-                    className="h-full w-full object-cover"
-                    loading="lazy"
-                  />
-                  {it.status === 'processing' && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/65 text-white text-xs font-medium gap-1.5">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                      Çevriliyor...
-                    </div>
-                  )}
-                  <div className="absolute top-2 left-2">
-                    {it.status === 'done' && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/90 px-2 py-0.5 text-[10px] font-semibold text-white">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Hazır ({it.blocks?.length || 0})
-                      </span>
-                    )}
-                    {it.status === 'error' && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-600/90 px-2 py-0.5 text-[10px] font-semibold text-white">
-                        <AlertCircle className="h-3 w-3" />
-                        Hata
-                      </span>
-                    )}
-                    {it.status === 'pending' && (
-                      <span className="inline-flex items-center rounded-full bg-slate-800/80 px-2 py-0.5 text-[10px] font-medium text-slate-200">
-                        Bekliyor
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeItem(it.id)}
-                    aria-label="Görseli kaldır"
-                    className="absolute top-2 right-2 rounded-full bg-slate-950/60 p-1 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-rose-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                <div className="p-3 flex-1 flex flex-col justify-between gap-2">
-                  <div>
-                    <div className="truncate text-xs font-semibold text-slate-900 dark:text-white" title={it.name}>
-                      {it.name}
-                    </div>
-                    {it.error ? (
-                      <div className="mt-1 text-[11px] text-rose-500 line-clamp-2">{it.error}</div>
-                    ) : it.translatedText ? (
-                      <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                        {it.translatedText}
-                      </div>
-                    ) : (
-                      <div className="mt-1 text-[11px] text-slate-400">
-                        {Math.round(it.file.size / 1024)} KB
+            {filteredItems.map((it) => {
+              const outName = resolvedOutputNames.get(it.id) || it.name;
+              return (
+                <div
+                  key={it.id}
+                  className="group relative flex flex-col overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111522]"
+                >
+                  <div className="relative aspect-[4/3] bg-slate-100 dark:bg-[#0B0D14] overflow-hidden">
+                    <img
+                      src={it.editedDataUrl || it.originalUrl}
+                      alt={it.name}
+                      className="h-full w-full object-cover"
+                      loading="lazy"
+                    />
+                    {it.status === 'processing' && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/65 text-white text-xs font-medium gap-1.5">
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                        Çevriliyor...
                       </div>
                     )}
-                  </div>
-
-                  {it.status === 'done' && (
+                    <div className="absolute top-2 left-2 flex items-center gap-1">
+                      {it.status === 'done' && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/90 px-2 py-0.5 text-[10px] font-semibold text-white">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {it.savedToFolder ? 'Kaydedildi' : `Hazır (${it.blocks?.length || 0})`}
+                        </span>
+                      )}
+                      {it.status === 'error' && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-600/90 px-2 py-0.5 text-[10px] font-semibold text-white">
+                          <AlertCircle className="h-3 w-3" />
+                          Hata
+                        </span>
+                      )}
+                      {it.status === 'pending' && (
+                        <span className="inline-flex items-center rounded-full bg-slate-800/80 px-2 py-0.5 text-[10px] font-medium text-slate-200">
+                          Bekliyor
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setPreviewId(it.id);
-                        setShowOriginalInModal(false);
-                      }}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 cursor-pointer"
+                      onClick={() => removeItem(it.id)}
+                      aria-label="Görseli kaldır"
+                      className="absolute top-2 right-2 rounded-full bg-slate-950/60 p-1 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-rose-600 cursor-pointer"
                     >
-                      <Eye className="h-3.5 w-3.5" />
-                      İncele & Düzenle
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  )}
+                  </div>
+
+                  <div className="p-3 flex-1 flex flex-col justify-between gap-2">
+                    <div>
+                      <div className="truncate text-xs font-semibold text-slate-900 dark:text-white" title={it.name}>
+                        {it.name}
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] font-mono text-indigo-600 dark:text-indigo-400" title={`Çıktı adı: ${outName}`}>
+                        Çıktı: {outName}
+                      </div>
+                      {it.error ? (
+                        <div className="mt-1 text-[11px] text-rose-500 line-clamp-2">{it.error}</div>
+                      ) : it.translatedText ? (
+                        <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                          {it.translatedText}
+                        </div>
+                      ) : (
+                        <div className="mt-1 text-[11px] text-slate-400">
+                          {Math.round(it.file.size / 1024)} KB
+                        </div>
+                      )}
+                    </div>
+
+                    {it.status === 'done' && (
+                      <div className="grid grid-cols-[1fr_auto] gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewId(it.id);
+                            setShowOriginalInModal(false);
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 cursor-pointer"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          İncele
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSingle(it)}
+                          title={`"${outName}" olarak indir`}
+                          aria-label={`"${outName}" olarak indir`}
+                          className="inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-600 cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -838,13 +1229,24 @@ export function BatchImageTranslatorSection({
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
               <div className="min-w-0">
                 <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                  {previewItem.name}
+                  {previewItem.name}{' '}
+                  <span className="text-xs font-mono font-normal text-indigo-500">
+                    → {resolvedOutputNames.get(previewItem.id) || previewItem.name}
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {previewItem.detectedLangName} → {getLanguageName(targetLang)} · Motor: {previewItem.engine}
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSingle(previewItem)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  İndir
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowOriginalInModal((v) => !v)}
